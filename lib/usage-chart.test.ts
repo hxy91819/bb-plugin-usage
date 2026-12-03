@@ -83,6 +83,47 @@ describe("usage chart grouping", () => {
     expect(series.reduce((sum, item) => sum + item.tokens, 0)).toBe(100);
   });
 
+  it("keeps Codex Max distinct from Codex while folding reasoning effort", () => {
+    const series = buildUsageChart(
+      [
+        row({ model: "gpt-5.1-codex" }),
+        row({ model: "gpt-5.1-codex-max", processedTokens: 20 }),
+        row({ model: "gpt-5.1-codex-max-high", processedTokens: 30 }),
+      ],
+      days,
+      "model",
+      "tokens",
+    );
+    expect(series.map((item) => [item.name, item.values])).toEqual([
+      ["gpt-5.1-codex-max", [50, 0, 0]],
+      ["gpt-5.1-codex", [10, 0, 0]],
+    ]);
+  });
+
+  it("folds provider-qualified reasoning variants into their base model", () => {
+    const series = buildUsageChart(
+      [
+        row({ model: "openai/o3-mini-high" }),
+        row({ model: "o3-mini" }),
+        row({
+          modelProviderId: "anthropic",
+          model: "anthropic/claude-opus-4.7-high",
+        }),
+        row({ modelProviderId: "anthropic", model: "claude-opus-4.7" }),
+        row({ modelProviderId: "google", model: "google/gemini-3-pro-high" }),
+        row({ modelProviderId: "google", model: "gemini-3-pro" }),
+      ],
+      days,
+      "model",
+      "tokens",
+    );
+    expect(series.map((item) => [item.name, item.tokens])).toEqual([
+      ["claude-opus-4.7", 20],
+      ["gemini-3-pro", 20],
+      ["o3-mini", 20],
+    ]);
+  });
+
   it("retains provider grouping and unpriced usage without mislabeling tokens", () => {
     const rows = [
       row(),

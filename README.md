@@ -150,7 +150,7 @@ usage only and the tooltip identifies unpriced usage.
 Codex profiles appear together as **Codex** in the Agent chart and share summary.
 Hover a day (or tap on mobile) for the original profiles and their values. Model
 grouping combines the same model across agents and omits reasoning-effort suffixes
-for GPT, Claude and Gemini; actual model names such as Qwen Max remain distinct.
+for GPT, Claude and Gemini; actual model names such as Qwen Max and Codex Max remain distinct.
 The chart supports left/right arrow keys and Escape. These are display projections
 of the existing dashboard records; source records, pricing and detailed tables
 retain their original identities.
