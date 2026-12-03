@@ -37,9 +37,14 @@ export function chartAgent(id: string, name: string) {
 
 function chartModel(row: ChartRow) {
   let model = row.model.trim().toLowerCase();
+  const prefix = `${row.modelProviderId.toLowerCase()}/`;
+  if (model.startsWith(prefix)) model = model.slice(prefix.length);
   if (row.modelProviderId === "openai")
-    model = model.replace(/^(?:openai\/)?(?:codex\/)?(?=gpt-)/, "");
-  if (/^(?:gpt-|o\d(?:-|$)|claude-|gemini-)/.test(model)) {
+    model = model.replace(/^codex\/(?=gpt-|o\d)/, "");
+  if (
+    /^(?:gpt-|o\d(?:-|$)|claude-|gemini-)/.test(model) &&
+    !model.endsWith("-codex-max")
+  ) {
     model = model.replace(/-(?:minimal|low|medium|high|xhigh|ultra|max)$/, "");
   }
   return model || "Unknown";

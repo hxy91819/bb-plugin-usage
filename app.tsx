@@ -145,6 +145,10 @@ function compact(value: number) {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 }
 
+function chartMoney(value: number) {
+  return value >= 1000 ? `$${compact(value)}` : money(value);
+}
+
 function percentage(value: number, total: number) {
   return total > 0 ? `${((value / total) * 100).toFixed(1)}%` : "0.0%";
 }
@@ -1249,7 +1253,7 @@ function UsageDashboard() {
                       />
                     </div>
                     <div className="mt-3">
-                      <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} compactView={compactView} />
+                      <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} formatAxisValue={chartMode === "cost" ? chartMoney : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} compactView={compactView} />
                     </div>
                     <div className="mt-2">
                       <ChartLegend providers={activeProviders} />
@@ -1280,7 +1284,7 @@ function UsageDashboard() {
                     </div>
                   </div>
                   <div className="mt-4">
-                    <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} />
+                    <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} formatAxisValue={chartMode === "cost" ? chartMoney : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} />
                   </div>
                   <div className="mt-2">
                     <ChartLegend providers={activeProviders} />

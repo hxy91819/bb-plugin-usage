@@ -21,6 +21,7 @@ export function UsageAreaChart({
   scale,
   compactView = false,
   formatValue,
+  formatAxisValue,
   colorFor,
   label,
 }: {
@@ -29,6 +30,7 @@ export function UsageAreaChart({
   scale: ChartScale;
   compactView?: boolean;
   formatValue: (value: number) => string;
+  formatAxisValue: (value: number) => string;
   colorFor: (id: string) => string;
   label: string;
 }) {
@@ -39,7 +41,7 @@ export function UsageAreaChart({
   const [pinned, setPinned] = useState(false);
   const clip = useId();
   const height = compactView ? 260 : 322;
-  const inset = { left: compactView ? 48 : 60, top: 12, right: 8, bottom: 30 };
+  const inset = { left: 64, top: 12, right: 8, bottom: 30 };
   const plotWidth = Math.max(1, width - inset.left - inset.right);
   const plotHeight = height - inset.top - inset.bottom;
   const layout = buildUsageAreas(
@@ -206,7 +208,7 @@ export function UsageAreaChart({
               >
                 {scale === "share"
                   ? `${Math.round(value)}%`
-                  : formatValue(value)}
+                  : formatAxisValue(value)}
               </text>
             </g>
           );
@@ -287,7 +289,7 @@ export function UsageAreaChart({
                   <span className="shrink-0 text-right tabular-nums">
                     {valueLabel(item.values[index], item.unknownDays[index])}
                     <span className="ml-1.5 text-muted-foreground">
-                      {item.unknownDays[index] ? "" : share(item.values[index])}
+                      {item.values[index] > 0 ? share(item.values[index]) : ""}
                     </span>
                   </span>
                 </div>
