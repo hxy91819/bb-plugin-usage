@@ -178,6 +178,28 @@ export function UsageAreaChart({
         }}
       >
         <defs>
+          {series.map((item, index) => (
+            <linearGradient
+              key={item.id}
+              id={`${clip}-fill-${index}`}
+              gradientUnits="userSpaceOnUse"
+              x1="0"
+              y1="0"
+              x2="0"
+              y2={plotHeight}
+            >
+              <stop
+                offset="0%"
+                stopColor={colorFor(item.colorId)}
+                stopOpacity="0.9"
+              />
+              <stop
+                offset="100%"
+                stopColor={colorFor(item.colorId)}
+                stopOpacity="0.72"
+              />
+            </linearGradient>
+          ))}
           <clipPath id={clip}>
             <rect
               x={inset.left}
@@ -219,8 +241,7 @@ export function UsageAreaChart({
               <path
                 key={area.id}
                 d={area.path}
-                fill={colorFor(series[areaIndex].colorId)}
-                fillOpacity={0.85}
+                fill={`url(#${clip}-fill-${areaIndex})`}
               />
             ))}
           </g>

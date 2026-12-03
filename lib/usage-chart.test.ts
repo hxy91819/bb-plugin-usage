@@ -144,10 +144,9 @@ describe("usage chart grouping", () => {
 });
 
 function vertices(path: string) {
-  return [...path.matchAll(/[ML] ([\d.e+-]+) ([\d.e+-]+)/g)].map((match) => [
-    Number(match[1]),
-    Number(match[2]),
-  ]);
+  return [...path.matchAll(/[MLC] ([^MLCZ]+)/g)].map((match) =>
+    match[1].trim().split(/\s+/).slice(-2).map(Number),
+  );
 }
 
 describe("stacked usage area geometry", () => {
@@ -172,6 +171,38 @@ describe("stacked usage area geometry", () => {
       [75, 0],
     ]);
     expect(b.slice(5).reverse()).toEqual(a.slice(0, 5));
+  });
+  it("eases into daily points without overshooting a band's observations", () => {
+    const result = buildUsageAreas(series, 3, 90, 100, "share");
+    for (const area of result.paths) {
+      let previous: number[] = [];
+      for (const match of area.path.matchAll(/([MLC]) ([^MLCZ]+)/g)) {
+        const values = match[2].trim().split(/\s+/).map(Number);
+        const end = values.slice(-2);
+        if (previous.length && match[1] !== "M" && previous[0] !== end[0]) {
+          const firstY =
+            match[1] === "C"
+              ? values[1]
+              : previous[1] + (end[1] - previous[1]) / 3;
+          const secondY =
+            match[1] === "C"
+              ? values[3]
+              : previous[1] + ((end[1] - previous[1]) * 2) / 3;
+          expect(firstY).toBe(previous[1]);
+          expect(secondY).toBe(end[1]);
+          for (const t of [0.25, 0.5, 0.75]) {
+            const value =
+              (1 - t) ** 3 * previous[1] +
+              3 * (1 - t) ** 2 * t * firstY +
+              3 * (1 - t) * t ** 2 * secondY +
+              t ** 3 * end[1];
+            expect(value).toBeGreaterThanOrEqual(Math.min(previous[1], end[1]));
+            expect(value).toBeLessThanOrEqual(Math.max(previous[1], end[1]));
+          }
+        }
+        previous = end;
+      }
+    }
   });
   it("keeps absolute totals visible and supports a single day and an empty range", () => {
     const result = buildUsageAreas(series, 3, 90, 100, "usage");

@@ -161,6 +161,15 @@ export function buildUsageAreas(
           ...values.map((value, index) => [x(index), y(value)]),
           [width, y(values[values.length - 1])],
         ];
+  const curve = (points: number[][], start: "M" | "L") =>
+    points
+      .map(([px, py], index) => {
+        if (index === 0) return `${start} ${px} ${py}`;
+        const [previousX, previousY] = points[index - 1];
+        const bend = (px - previousX) * 0.42;
+        return `C ${previousX + bend} ${previousY} ${px - bend} ${py} ${px} ${py}`;
+      })
+      .join(" ");
   const paths = series.map((item) => {
     const lower = [...cumulative];
     for (let index = 0; index < days; index++) {
@@ -172,13 +181,13 @@ export function buildUsageAreas(
             : 0
           : value;
     }
-    const points = [...edge(cumulative), ...edge(lower).reverse()];
+    const upper = edge(cumulative);
+    const lowerEdge = edge(lower).reverse();
     return {
       id: item.id,
-      path:
-        points
-          .map(([px, py], index) => `${index === 0 ? "M" : "L"} ${px} ${py}`)
-          .join(" ") + (points.length ? " Z" : ""),
+      path: upper.length
+        ? `${curve(upper, "M")} ${curve(lowerEdge, "L")} Z`
+        : "",
     };
   });
   return { totals, maximum, paths };
