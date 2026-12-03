@@ -55,29 +55,11 @@ const CARD_CLASSES = "rounded-xl border border-border/70 bg-muted/[0.08]";
 
 function ChartSkeleton({ compactView }: { compactView: boolean }) {
   return (
-    <div className="relative w-full overflow-hidden" style={{ height: compactView ? 250 : 322 }}>
-      {/* real gridlines with real-looking axis positions; values stay blank */}
-      {[0, 25, 50, 75, 100].map((step) => (
-        <div
-          key={step}
-          aria-hidden="true"
-          className="absolute inset-x-0 h-px bg-border/70"
-          style={{ top: `${step}%` }}
-        />
-      ))}
-      <svg
-        viewBox="0 0 400 160"
-        preserveAspectRatio="none"
-        className="absolute inset-x-0 bottom-0 h-[72%] w-full"
-        aria-hidden="true"
-      >
-        {[64, 96, 78, 144, 112, 128, 88].map((height, index) => (
-          <g key={index} fill="var(--muted-foreground)">
-            <rect x={index * 57 + 7} y={160 - height * 0.5} width="43" height={height * 0.5} fillOpacity="0.22" />
-            <rect x={index * 57 + 7} y={160 - height * 0.8} width="43" height={height * 0.3} fillOpacity="0.16" />
-            <rect x={index * 57 + 7} y={160 - height} width="43" height={height * 0.2} fillOpacity="0.1" />
-          </g>
-        ))}
+    <div className="relative w-full overflow-hidden" style={{ height: compactView ? 260 : 322 }} aria-hidden="true">
+      {[0, 25, 50, 75, 100].map(step => <div key={step} className="absolute inset-x-0 h-px bg-border/70" style={{ top: `${step}%` }} />)}
+      <svg viewBox="0 0 400 160" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 h-3/4 w-full animate-pulse">
+        <path d="M0 70 L80 60 L160 90 L240 55 L320 70 L400 45 V160 H0 Z" fill="var(--muted-foreground)" fillOpacity="0.16" />
+        <path d="M0 35 L80 20 L160 40 L240 20 L320 35 L400 15 L400 45 L320 70 L240 55 L160 90 L80 60 L0 70 Z" fill="var(--muted-foreground)" fillOpacity="0.10" />
       </svg>
     </div>
   );

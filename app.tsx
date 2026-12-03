@@ -13,7 +13,8 @@ import { useMediaQuery } from "@/components/ui/hooks/use-media-query";
 import { ProviderLimitsSkeleton, UsageDashboardSkeleton } from "@/components/usage-dashboard-skeleton";
 import { ProviderLogo, BRAND_COLORS, modelLogoId } from "@/components/provider-logo";
 import { BreakdownDonut } from "@/components/breakdown-donut";
-import { BAR_DIMMED_OPACITY, BAR_SLOT_MIN_WIDTH, BAR_TOP_RADIUS, buildDailyBars, dailyBarIndexAt, orderStackedSeries, roundedTopBarPath } from "@/lib/daily-bars";
+import { UsageAreaChart } from "@/components/usage-area-chart";
+import { buildUsageChart, chartAgent, type ChartDimension, type ChartScale } from "@/lib/usage-chart";
 import { paginateItems } from "@/lib/pagination";
 import { buildBreakdownDonut } from "@/lib/breakdown-donut";
 import { compareUsage, nextUsageSort, type MetricMode, type UsageSort } from "@/lib/usage-sort";
@@ -29,7 +30,7 @@ import { buildUsageTrends, hasTrendUsage, isUnknownValue, MIX_OTHER_KEY, type Tr
 
 type Range = 7 | 30 | 90;
 type BreakdownMode = "model" | "project" | "day";
-type DimensionMode = "agent" | "provider";
+type DimensionMode = ChartDimension;
 type CacheHitRateMode = "agent" | "model";
 
 const BREAKDOWN_PAGE_SIZE = 10;
@@ -126,7 +127,7 @@ type DashboardData = {
   notice: string;
 };
 
-const FALLBACK_PROVIDER_COLORS = ["#0EA5E9", "#F59E0B", "#EC4899", "#14B8A6"];
+const FALLBACK_PROVIDER_COLORS = ["#0EA5E9", "#F59E0B", "#EC4899", "#14B8A6", "#8B5CF6", "#EF4444", "#84CC16", "#6366F1", "#F97316", "#06B6D4"];
 
 function providerColor(providerId: string) {
   const normalizedId = providerId.toLowerCase();
@@ -268,15 +269,6 @@ function rangeDays(range: Range) {
     day.setDate(end.getDate() - range + index + 1);
     return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
   });
-}
-
-function niceMaximum(value: number) {
-  if (value <= 0) return 1;
-  const roughStep = value / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
-  const normalized = roughStep / magnitude;
-  const step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10) * magnitude;
-  return Math.ceil(value / step) * step;
 }
 
 function smoothPath(points: Array<{ x: number; y: number }>, top: number, bottom: number) {
@@ -759,264 +751,6 @@ function UsageTrendsSection({ records, compactView, stackedView }: {
   );
 }
 
-function UsageChart({
-  records,
-  providers,
-  range,
-  mode,
-  groupBy,
-  compactView = false,
-}: {
-  records: UsageRecord[];
-  providers: Array<{ id: string; name: string }>;
-  range: Range;
-  mode: MetricMode;
-  groupBy: DimensionMode;
-  compactView?: boolean;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const touchStartRef = useRef<{ pointerId: number; clientX: number; clientY: number } | null>(null);
-  const [measuredWidth, setMeasuredWidth] = useState(980);
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const [touchPinned, setTouchPinned] = useState(false);
-  const [scrollLeft, setScrollLeft] = useState(0);
-  const width = Math.max(compactView ? 240 : 360, measuredWidth);
-  const height = compactView ? 250 : 322;
-  const inset = compactView
-    ? { top: 12, right: 4, bottom: 30, left: 58 }
-    : { top: 14, right: 8, bottom: 32, left: 62 };
-  const days = useMemo(() => rangeDays(range), [range]);
-  const totalsByKey = new Map<string, number>();
-
-  useEffect(() => {
-    const element = containerRef.current;
-    if (!element) return;
-    const updateWidth = () => setMeasuredWidth(element.clientWidth);
-    updateWidth();
-    const observer = new ResizeObserver(updateWidth);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    if (!touchPinned) return;
-    const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && containerRef.current?.contains(event.target)) return;
-      setHoverIndex(null);
-      setTouchPinned(false);
-    };
-    document.addEventListener("pointerdown", dismissOutside);
-    return () => document.removeEventListener("pointerdown", dismissOutside);
-  }, [touchPinned]);
-
-  for (const record of records) {
-    const dimensionId = groupBy === "agent" ? record.agentId : record.modelProviderId;
-    const key = `${record.day}:${dimensionId}`;
-    const value = mode === "cost" ? record.costUsd : record.processedTokens;
-    totalsByKey.set(key, (totalsByKey.get(key) ?? 0) + value);
-  }
-
-  const series = providers.map((provider) => ({
-    ...provider,
-    values: days.map((day) => totalsByKey.get(`${day}:${provider.id}`) ?? 0),
-  }));
-  const dailyTotals = days.map((_, dayIndex) => series.reduce((sum, item) => sum + item.values[dayIndex], 0));
-  const stackOrder = orderStackedSeries(series);
-  const rawMaximum = Math.max(0, ...dailyTotals);
-  const maximum = niceMaximum(rawMaximum);
-  // Dense ranges scroll horizontally rather than shrinking bars below the
-  // minimum width or squeezing the gaps between them away.
-  const chartWidth = Math.max(width - inset.left - inset.right, days.length * BAR_SLOT_MIN_WIDTH);
-  const svgWidth = inset.left + chartWidth + inset.right;
-  const chartHeight = height - inset.top - inset.bottom;
-  const bars = buildDailyBars({ dayCount: days.length, series: stackOrder, chartWidth, chartHeight, maximum });
-  const columnCenter = (index: number) => inset.left + bars.columns[index].columnX + bars.slotWidth / 2;
-  const y = (value: number) => inset.top + chartHeight - (value / maximum) * chartHeight;
-  const formatValue = mode === "cost" ? money : compact;
-
-  const updateHoverFromClientX = useCallback((clientX: number) => {
-    const svg = containerRef.current?.querySelector("svg");
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? svgWidth / rect.width : 1;
-    const localX = (clientX - rect.left) * scaleX;
-    setHoverIndex(dailyBarIndexAt(localX - inset.left, chartWidth, days.length));
-  }, [svgWidth, inset.left, chartWidth, days.length]);
-
-  // The toolbar can shrink `days` under a stale hoverIndex; only trust it
-  // while it still points at a rendered column.
-  const hoveredColumn = hoverIndex !== null ? (bars.columns[hoverIndex] ?? null) : null;
-  const hoverDay = hoveredColumn ? days[hoveredColumn.dayIndex] : null;
-  const hoverSeries = hoveredColumn
-    ? stackOrder
-        .map((item) => ({ id: item.id, name: item.name, value: item.values[hoveredColumn.dayIndex] }))
-        .filter((item) => item.value > 0)
-    : [];
-  const hoverTotal = hoveredColumn ? dailyTotals[hoveredColumn.dayIndex] : 0;
-  // The tooltip lives outside the scroll container and positions in viewport
-  // coordinates, so it tracks the column as the chart scrolls horizontally.
-  const tooltipLeft = hoveredColumn ? columnCenter(hoveredColumn.dayIndex) - scrollLeft : 0;
-  const tooltipOnRight = tooltipLeft < measuredWidth * 0.6;
-  const tooltipMaxWidth = Math.min(220, Math.max(140, measuredWidth - 24));
-  // Clamp the anchored edge so the whole tooltip stays inside the container,
-  // even when the hovered column sits in the cramped middle of a narrow view.
-  const tooltipEdgeMax = Math.max(12, measuredWidth - tooltipMaxWidth - 12);
-
-  return (
-    <div ref={containerRef} className="relative min-w-0 select-none">
-      <div className="overflow-x-auto overflow-y-hidden" onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
-      <svg
-        width={svgWidth}
-        height={height}
-        className="block touch-pan-x touch-pan-y"
-        role="img"
-        aria-label={`Daily ${mode} by ${groupBy}`}
-        onPointerMove={(event) => {
-          if (event.pointerType === "touch") return;
-          setTouchPinned(false);
-          updateHoverFromClientX(event.clientX);
-        }}
-        onPointerDown={(event) => {
-          if (event.pointerType === "touch") {
-            touchStartRef.current = {
-              pointerId: event.pointerId,
-              clientX: event.clientX,
-              clientY: event.clientY,
-            };
-            return;
-          }
-          setTouchPinned(false);
-          updateHoverFromClientX(event.clientX);
-        }}
-        onPointerUp={(event) => {
-          const start = touchStartRef.current;
-          if (event.pointerType !== "touch" || start?.pointerId !== event.pointerId) return;
-          touchStartRef.current = null;
-          if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 8) return;
-          updateHoverFromClientX(event.clientX);
-          setTouchPinned(true);
-        }}
-        onPointerCancel={(event) => {
-          if (touchStartRef.current?.pointerId === event.pointerId) touchStartRef.current = null;
-        }}
-        onPointerLeave={(event) => {
-          if (event.pointerType === "touch") return;
-          setHoverIndex(null);
-        }}
-      >
-        <defs>
-          <clipPath id="usage-chart-clip">
-            <rect x={inset.left} y={inset.top} width={chartWidth} height={chartHeight} />
-          </clipPath>
-        </defs>
-
-        {[0, 0.25, 0.5, 0.75, 1].map((step) => {
-          const value = maximum * step;
-          return (
-            <g key={step}>
-              <line
-                x1={inset.left}
-                x2={inset.left + chartWidth}
-                y1={y(value)}
-                y2={y(value)}
-                className="stroke-border/70"
-                strokeWidth="1"
-                vectorEffect="non-scaling-stroke"
-              />
-              <text x={inset.left - 10} y={y(value) + 4} textAnchor="end" className="fill-muted-foreground text-[11px] tabular-nums">
-                {formatValue(value)}
-              </text>
-            </g>
-          );
-        })}
-
-        <g clipPath="url(#usage-chart-clip)">
-          {hoveredColumn && (
-            <rect
-              x={inset.left + hoveredColumn.columnX}
-              y={inset.top}
-              width={bars.slotWidth}
-              height={chartHeight}
-              className="fill-foreground/5"
-              pointerEvents="none"
-            />
-          )}
-          {bars.columns.map((column) => (
-            <g
-              key={days[column.dayIndex]}
-              opacity={hoveredColumn === null || hoveredColumn.dayIndex === column.dayIndex ? 1 : BAR_DIMMED_OPACITY}
-            >
-              {column.segments.map((segment) =>
-                segment.roundedTop ? (
-                  <path
-                    key={segment.seriesId}
-                    d={roundedTopBarPath(inset.left + column.barX, inset.top + segment.y, column.barWidth, segment.height, BAR_TOP_RADIUS)}
-                    fill={providerColor(segment.seriesId)}
-                  />
-                ) : (
-                  <rect
-                    key={segment.seriesId}
-                    x={inset.left + column.barX}
-                    y={inset.top + segment.y}
-                    width={column.barWidth}
-                    height={segment.height}
-                    fill={providerColor(segment.seriesId)}
-                  />
-                ),
-              )}
-            </g>
-          ))}
-        </g>
-
-        {[0, Math.floor((days.length - 1) / 2), days.length - 1].map((index, labelIndex) => (
-          <text
-            key={`${days[index]}:${labelIndex}`}
-            x={labelIndex === 0 ? inset.left : labelIndex === 2 ? inset.left + chartWidth : columnCenter(index)}
-            y={height - 7}
-            textAnchor={labelIndex === 0 ? "start" : labelIndex === 2 ? "end" : "middle"}
-            className="fill-muted-foreground text-[11px] tabular-nums"
-          >
-            {formatDay(days[index])}
-          </text>
-        ))}
-      </svg>
-      </div>
-
-      {hoveredColumn && hoverDay && (
-        <div
-          className="pointer-events-none absolute top-2 z-10 min-w-[140px] rounded-lg border border-border/70 bg-popover px-2.5 py-2 text-xs shadow-md"
-          style={{
-            maxWidth: tooltipMaxWidth,
-            left: tooltipOnRight ? Math.min(Math.max(tooltipLeft + 12, 12), tooltipEdgeMax) : undefined,
-            right: tooltipOnRight ? undefined : Math.min(Math.max(measuredWidth - tooltipLeft + 12, 12), tooltipEdgeMax),
-          }}
-        >
-          <div className="font-medium text-foreground">{formatDay(hoverDay, true)}</div>
-          <div className="mt-1.5 flex items-center justify-between gap-3 border-b border-border/60 pb-1.5 font-medium">
-            <span>Total</span>
-            <span className="tabular-nums">{formatValue(hoverTotal)}</span>
-          </div>
-          {hoverSeries.length === 0 ? (
-            <div className="mt-1 text-muted-foreground">No usage</div>
-          ) : (
-            <div className="mt-1.5 space-y-1">
-              {hoverSeries.map((item) => (
-                <div key={item.id} className="flex items-center justify-between gap-3">
-                  <span className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
-                    <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(item.id) }} />
-                    <span className="truncate">{item.name}</span>
-                  </span>
-                  <span className="shrink-0 tabular-nums text-foreground">{formatValue(item.value)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function ProviderShareRow({
   item,
   mode,
@@ -1032,7 +766,7 @@ function ProviderShareRow({
     <div className="min-w-0">
       <div className="flex items-center justify-between gap-4 text-sm">
         <span className="flex min-w-0 items-center gap-2.5 font-medium">
-          <ProviderLogo id={item.id} name={item.name} size="md" />
+          <ProviderLogo id={item.id.startsWith("model:") ? modelLogoId(item.name) : item.id} name={item.name} size="md" />
           <span className="truncate">{item.name}</span>
         </span>
         <span className="shrink-0 tabular-nums">
@@ -1486,6 +1220,7 @@ function UsageDashboard() {
   const refreshAfterReset = useRef<{ poolAccountId: string | null } | null>(null);
   const { range, machine, showUsageLimits } = useUsageToolbar();
   const [chartGroup, setChartGroup] = useState<DimensionMode>("agent");
+  const [chartScale, setChartScale] = useState<ChartScale>("share");
   const [chartMode, setChartMode] = useState<MetricMode>("tokens");
   const [breakdownSort, setBreakdownSort] = useState<UsageSort>({ metric: "tokens", direction: "descending" });
   const [breakdownMode, setBreakdownMode] = useState<BreakdownMode>("model");
@@ -1667,9 +1402,6 @@ function UsageDashboard() {
     };
   }, [rows, range]);
 
-  const agentCacheHitRates = useMemo(() => new Map(
-    cacheHitRateGroups(rows, "agent").map((item) => [item.agentId, item]),
-  ), [rows]);
   const modelCacheHitRates = useMemo(() => new Map(
     cacheHitRateGroups(rows, "model").map((item) => [`${item.agentId}\0${item.modelProviderId}\0${item.model}`, item]),
   ), [rows]);
@@ -1814,26 +1546,16 @@ function UsageDashboard() {
     );
   }
 
-  const usedAgentIds = new Set(rows.map((row) => row.agentId));
-  const usedProviderIds = new Set(rows.map((row) => row.modelProviderId));
-  const activeAgents = data.agents.filter((item) => usedAgentIds.has(item.id));
-  const activeModelProviders = data.modelProviders.filter((item) => usedProviderIds.has(item.id));
-  const activeProviders = chartGroup === "agent" ? activeAgents : activeModelProviders;
-  // A single dimension control (next to the chart) drives both the chart and
-  // the share rows so the agent/provider tabs never repeat; the shared
-  // cost/tokens metric sets their sort order and primary value the same way.
-  const shareDimension = chartGroup;
-  const shareDimensions = shareDimension === "agent" ? activeAgents : activeModelProviders;
-  const providerTotals = shareDimensions.map((item) => {
-    const dimensionRows = rows.filter((row) => (shareDimension === "agent" ? row.agentId : row.modelProviderId) === item.id);
-    return {
-      ...item,
-      cost: dimensionRows.reduce((sum, row) => sum + row.costUsd, 0),
-      tokens: dimensionRows.reduce((sum, row) => sum + row.processedTokens, 0),
-      unknown: dimensionRows.some((row) => row.pricingStatus === "unknown"),
-      cacheRate: shareDimension === "agent" ? agentCacheHitRates.get(item.id) : undefined,
-    };
-  }).sort(byChartMetric);
+  const chartSeries = buildUsageChart(rows, days, chartGroup, chartMode);
+  const activeProviders = chartSeries;
+  const mergedCacheRates = new Map(cacheHitRateGroups(rows.map(row => {
+    const group = chartAgent(row.agentId, row.agentName);
+    return { ...row, agentId: group.id, agentName: group.name };
+  }), "agent").map(item => [item.agentId, item]));
+  const providerTotals = chartSeries.map(item => ({
+    ...item,
+    cacheRate: chartGroup === "agent" ? mergedCacheRates.get(item.id) : undefined,
+  })).sort(byChartMetric);
   const metricTotal = chartMode === "cost" ? totals.cost : totals.processed;
   const visibleMachines = data.machines.filter((item) => machine === "all" || item.id === machine);
   const visibleSources = data.sources.filter((source) => machine === "all" || source.machineId === machine);
@@ -1983,7 +1705,9 @@ function UsageDashboard() {
                 {stackedView && (
                   <div className="mt-5 min-w-0 border-t border-border/60 pt-4">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-                      <h2 className="mr-auto text-sm font-semibold">Daily {chartMode === "cost" ? "cost" : "tokens"}</h2>
+                      <h2 className="mr-auto text-sm font-semibold">Daily {chartMode === "cost" ? "cost" : "token"} {chartScale === "share" ? "share" : "usage"}</h2>
+                      <ToggleGroup value={chartGroup} onChange={setChartGroup} label="Chart series" options={[{ value: "agent", label: "Agents" }, { value: "model", label: "Models" }, { value: "provider", label: "Providers" }]} />
+                      <ToggleGroup value={chartScale} onChange={setChartScale} label="Chart scale" options={[{ value: "usage", label: "Usage" }, { value: "share", label: "Share %" }]} />
                       <ToggleGroup
                         value={chartMode}
                         onChange={setChartMode}
@@ -1992,7 +1716,7 @@ function UsageDashboard() {
                       />
                     </div>
                     <div className="mt-3">
-                      <UsageChart records={rows} providers={activeProviders} range={range} mode={chartMode} groupBy={chartGroup} compactView={compactView} />
+                      <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} compactView={compactView} />
                     </div>
                     <div className="mt-2">
                       <ChartLegend providers={activeProviders} />
@@ -2005,14 +1729,15 @@ function UsageDashboard() {
               {!stackedView && (
                 <div className="flex min-w-0 flex-col">
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                    <h2 className="mr-auto text-sm font-semibold">Daily {chartMode === "cost" ? "cost" : "tokens"}</h2>
+                    <h2 className="mr-auto text-sm font-semibold">Daily {chartMode === "cost" ? "cost" : "token"} {chartScale === "share" ? "share" : "usage"}</h2>
                     <div className="flex flex-wrap items-center gap-2">
                       <ToggleGroup
                         value={chartGroup}
                         onChange={setChartGroup}
                         label="Chart series"
-                        options={[{ value: "agent", label: "Agents" }, { value: "provider", label: "Providers" }]}
+                        options={[{ value: "agent", label: "Agents" }, { value: "model", label: "Models" }, { value: "provider", label: "Providers" }]}
                       />
+                      <ToggleGroup value={chartScale} onChange={setChartScale} label="Chart scale" options={[{ value: "usage", label: "Usage" }, { value: "share", label: "Share %" }]} />
                       <ToggleGroup
                         value={chartMode}
                         onChange={setChartMode}
@@ -2022,7 +1747,7 @@ function UsageDashboard() {
                     </div>
                   </div>
                   <div className="mt-4">
-                    <UsageChart records={rows} providers={activeProviders} range={range} mode={chartMode} groupBy={chartGroup} />
+                    <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} />
                   </div>
                   <div className="mt-2">
                     <ChartLegend providers={activeProviders} />
@@ -2032,7 +1757,7 @@ function UsageDashboard() {
 
               {stackedView && providerTotals.length > 0 && (
                 <div>
-                  <h2 className="mb-2.5 text-sm font-medium text-muted-foreground">{chartGroup === "agent" ? "Agents" : "Model providers"}</h2>
+                  <h2 className="mb-2.5 text-sm font-medium text-muted-foreground">{chartGroup === "agent" ? "Agents" : chartGroup === "model" ? "Models" : "Model providers"}</h2>
                   <div className={`overflow-hidden ${CARD_CLASSES}`}>
                     {providerTotals.map((item) => (
                       <div key={item.id} className="border-t border-border/60 px-4 py-3.5 first:border-t-0">
