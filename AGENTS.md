@@ -43,4 +43,5 @@ Use `$open-source-fork-maintenance` before upstream synchronization, aggregate r
 | fix/local-currency-offline-test | 922e0ec | d72b67c | Not submitted upstream |
 | feature/antigravity-usage | 40e399b | b966016 | Not submitted upstream |
 | feature/usage-area-chart | d7a6f20 | 42f8744 | Not submitted upstream; supersedes daily bars while retaining their stack prerequisite |
+| feature/usage-area-smoothing | a4fa948 | 2eeabe9 | Not submitted upstream; smooth usage area boundaries and tonal fills |
 <!-- open-source-fork-maintenance:end -->

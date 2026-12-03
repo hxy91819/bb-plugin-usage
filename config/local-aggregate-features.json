@@ -268,6 +268,14 @@
         "aggregateCommit": "42f87443b2798610c6e6564ac756344bda03e32b"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-area-smoothing",
+      "lastPackaged": {
+        "sourceCommit": "a4fa948c9b4b9d754a67b9c615d90067e89ad395",
+        "aggregateCommit": "2eeabe950edb92330f39ff76895e606becb6d527"
+      },
+      "upstreamIssues": []
     }
   ]
 }
