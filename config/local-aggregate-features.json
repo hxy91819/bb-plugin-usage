@@ -147,7 +147,13 @@
         "sourceCommit": "d00dda353d8672c0fb2cb0a6c987d4fa0eb2aff8",
         "aggregateCommit": "9236b3f736bcedbbe9bbff84afd7e9c17ba617e3"
       },
-      "upstreamIssues": [{ "repository": "MayankBansal12/bb-plugin-usage", "number": 87, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87" }]
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 87,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87"
+        }
+      ]
     },
     {
       "branch": "fix/amp-local-default",
@@ -156,8 +162,16 @@
         "aggregateCommit": "9236b3f736bcedbbe9bbff84afd7e9c17ba617e3"
       },
       "upstreamIssues": [
-        { "repository": "MayankBansal12/bb-plugin-usage", "number": 87, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87" },
-        { "repository": "MayankBansal12/bb-plugin-usage", "number": 88, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/88" }
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 87,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87"
+        },
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 88,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/88"
+        }
       ]
     },
     {
@@ -167,8 +181,16 @@
         "aggregateCommit": "35b9302c200fdfcc08e2a44acbaddc3a5e160992"
       },
       "upstreamIssues": [
-        { "repository": "MayankBansal12/bb-plugin-usage", "number": 83, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/83" },
-        { "repository": "MayankBansal12/bb-plugin-usage", "number": 89, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/89" }
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 83,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/83"
+        },
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 89,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/89"
+        }
       ]
     },
     {
@@ -177,7 +199,13 @@
         "sourceCommit": "f3f3718a050303df0674c66525c3bc3626842e29",
         "aggregateCommit": "1766383ba0094759b27d4402c073f1d1e33c6e21"
       },
-      "upstreamIssues": [{ "repository": "MayankBansal12/bb-plugin-usage", "number": 86, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/86" }]
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 86,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/86"
+        }
+      ]
     },
     {
       "branch": "fix/dsh-v4-sessions",
@@ -209,7 +237,13 @@
         "sourceCommit": "9c6e5a4ef51803d365eb6d957613f8a51566bbff",
         "aggregateCommit": "53981291907afe215154d729fcf415c04215efd8"
       },
-      "upstreamIssues": [{ "repository": "MayankBansal12/bb-plugin-usage", "number": 96, "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/96" }]
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 96,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/96"
+        }
+      ]
     },
     {
       "branch": "fix/local-currency-offline-test",
@@ -224,6 +258,14 @@
       "lastPackaged": {
         "sourceCommit": "40e399baa2e914298329d4afb26f497b4d159b8e",
         "aggregateCommit": "b9660167432c3b1a566be5902aa9bc844dfc528a"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-area-chart",
+      "lastPackaged": {
+        "sourceCommit": "d7a6f20a3505101c226fc531cafebfdfe9467fca",
+        "aggregateCommit": "42f87443b2798610c6e6564ac756344bda03e32b"
       },
       "upstreamIssues": []
     }
