@@ -116,3 +116,18 @@ Recorded and unpriced requests are kept in separate aggregate buckets so a recor
 ### Backlog / WIP
 
 - **Voice cost integration**: Thaura bills audio transcription separately ($0.006 per audio minute via `/v1/audio/transcriptions`), which the token-based ledger does not capture. Track per-call audio minutes alongside tokens (or accept a logged `total_cost` covering them) so voice usage prices correctly.
+
+### Usage chart
+
+The daily chart uses stacked areas. Switch between **Agents**, **Models**, and
+**Providers**, and between absolute **Usage** and **Share %**. Cost and token
+metrics use the same grouping; empty days stay empty. Cost shares use priced
+usage only and the tooltip identifies unpriced usage.
+
+Codex profiles appear together as **Codex** in the Agent chart and share summary.
+Hover a day (or tap on mobile) for the original profiles and their values. Model
+grouping combines the same model across agents and omits reasoning-effort suffixes
+for GPT, Claude and Gemini; actual model names such as Qwen Max remain distinct.
+The chart supports left/right arrow keys and Escape. These are display projections
+of the existing dashboard records; source records, pricing and detailed tables
+retain their original identities.

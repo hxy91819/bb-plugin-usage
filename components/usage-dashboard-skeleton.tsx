@@ -55,47 +55,11 @@ const CARD_CLASSES = "rounded-xl border border-border/70 bg-muted/[0.08]";
 
 function ChartSkeleton({ compactView }: { compactView: boolean }) {
   return (
-    <div className="relative w-full overflow-hidden" style={{ height: compactView ? 250 : 322 }}>
-      {/* real gridlines with real-looking axis positions; values stay blank */}
-      {[0, 25, 50, 75, 100].map((step) => (
-        <div
-          key={step}
-          aria-hidden="true"
-          className="absolute inset-x-0 h-px bg-border/70"
-          style={{ top: `${step}%` }}
-        />
-      ))}
-      <svg
-        viewBox="0 0 400 160"
-        preserveAspectRatio="none"
-        className="absolute inset-x-0 bottom-0 h-[72%] w-full"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id="skeleton-area" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="var(--muted-foreground)" stopOpacity="0.16" />
-            <stop offset="100%" stopColor="var(--muted-foreground)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M0 110 C28 98, 54 112, 82 90 C108 70, 132 42, 168 38 C202 34, 228 48, 260 62 C292 76, 318 92, 350 104 L350 160 L0 160 Z"
-          fill="url(#skeleton-area)"
-        />
-        <path
-          d="M0 110 C28 98, 54 112, 82 90 C108 70, 132 42, 168 38 C202 34, 228 48, 260 62 C292 76, 318 92, 350 104"
-          fill="none"
-          stroke="var(--muted-foreground)" strokeOpacity="0.35"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M0 138 C60 136, 140 132, 210 134 C280 136, 330 138, 400 139"
-          fill="none"
-          stroke="var(--muted-foreground)" strokeOpacity="0.22"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-        />
+    <div className="relative w-full overflow-hidden" style={{ height: compactView ? 260 : 322 }} aria-hidden="true">
+      {[0, 25, 50, 75, 100].map(step => <div key={step} className="absolute inset-x-0 h-px bg-border/70" style={{ top: `${step}%` }} />)}
+      <svg viewBox="0 0 400 160" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 h-3/4 w-full animate-pulse">
+        <path d="M0 70 L80 60 L160 90 L240 55 L320 70 L400 45 V160 H0 Z" fill="var(--muted-foreground)" fillOpacity="0.16" />
+        <path d="M0 35 L80 20 L160 40 L240 20 L320 35 L400 15 L400 45 L320 70 L240 55 L160 90 L80 60 L0 70 Z" fill="var(--muted-foreground)" fillOpacity="0.10" />
       </svg>
     </div>
   );

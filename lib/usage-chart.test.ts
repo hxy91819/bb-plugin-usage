@@ -1,0 +1,160 @@
+import { describe, expect, it } from "vitest";
+import { buildUsageAreas, buildUsageChart, chartDayAt } from "./usage-chart";
+
+const days = ["2026-12-01", "2026-12-02", "2026-12-03"];
+const row = (
+  overrides: Partial<Parameters<typeof buildUsageChart>[0][number]> = {},
+) => ({
+  day: days[0],
+  agentId: "codex",
+  agentName: "Codex",
+  modelProviderId: "openai",
+  modelProviderName: "OpenAI",
+  model: "gpt-6.1-sol",
+  processedTokens: 10,
+  costUsd: 1,
+  pricingStatus: "priced",
+  ...overrides,
+});
+
+describe("usage chart grouping", () => {
+  it("folds Codex profiles across machines without losing daily totals or profile detail", () => {
+    const rows = [
+      row(),
+      row({
+        agentId: "codex-work",
+        agentName: "Codex Work",
+        processedTokens: 30,
+      }),
+      row({
+        agentId: "codex-work",
+        agentName: "Codex Work",
+        processedTokens: 20,
+      }),
+      row({
+        day: days[1],
+        agentId: "codex-m",
+        agentName: "Codex M",
+        processedTokens: 70,
+      }),
+      row({
+        agentId: "acp-codex",
+        agentName: "Custom ACP",
+        processedTokens: 4,
+      }),
+      row({ day: "2025-01-01", processedTokens: 999 }),
+    ];
+    const series = buildUsageChart(rows, days, "agent", "tokens");
+    expect(series.map((item) => [item.id, item.values])).toEqual([
+      ["codex", [60, 70, 0]],
+      ["acp-codex", [4, 0, 0]],
+    ]);
+    expect(series[0].details.map((item) => [item.name, item.values])).toEqual([
+      ["Codex", [10, 0, 0]],
+      ["Codex Work", [50, 0, 0]],
+      ["Codex M", [0, 70, 0]],
+    ]);
+    expect(series[0].cost).toBe(4);
+  });
+
+  it("combines a model across agents and reasoning effort while preserving genuine model names", () => {
+    const rows = [
+      row({ model: "gpt-6.1-sol-high" }),
+      row({
+        agentId: "codex-work",
+        model: "codex/gpt-6.1-sol-xhigh",
+        processedTokens: 40,
+      }),
+      row({ agentId: "claude", model: "gpt-6.1-sol", processedTokens: 20 }),
+      row({ model: "qwen3.8-max" }),
+      row({ model: "qwen3.8" }),
+      row({ modelProviderId: "group", model: "codex/gpt-6.1-sol-high" }),
+    ];
+    const series = buildUsageChart(rows, days, "model", "tokens");
+    expect(series.find((item) => item.name === "gpt-6.1-sol")?.values).toEqual([
+      70, 0, 0,
+    ]);
+    expect(series.map((item) => item.name).sort()).toEqual([
+      "codex/gpt-6.1-sol-high",
+      "gpt-6.1-sol",
+      "qwen3.8",
+      "qwen3.8-max",
+    ]);
+    expect(series.reduce((sum, item) => sum + item.tokens, 0)).toBe(100);
+  });
+
+  it("retains provider grouping and unpriced usage without mislabeling tokens", () => {
+    const rows = [
+      row(),
+      row({ pricingStatus: "unknown", costUsd: 0, processedTokens: 30 }),
+      row({ modelProviderId: "xai", modelProviderName: "xAI", costUsd: 2 }),
+    ];
+    const costs = buildUsageChart(rows, days, "provider", "cost");
+    expect(
+      costs.map((item) => [item.name, item.values, item.unknownDays]),
+    ).toEqual([
+      ["xAI", [2, 0, 0], [false, false, false]],
+      ["OpenAI", [1, 0, 0], [true, false, false]],
+    ]);
+    const tokens = buildUsageChart(rows, days, "agent", "tokens");
+    expect(tokens[0].values).toEqual([50, 0, 0]);
+    expect(tokens[0].unknownDays).toEqual([false, false, false]);
+  });
+});
+
+function vertices(path: string) {
+  return [...path.matchAll(/[ML] ([\d.e+-]+) ([\d.e+-]+)/g)].map((match) => [
+    Number(match[1]),
+    Number(match[2]),
+  ]);
+}
+
+describe("stacked usage area geometry", () => {
+  const series = [
+    { id: "a", name: "A", values: [3, 0, 1], unknownDays: [] },
+    { id: "b", name: "B", values: [1, 0, 7], unknownDays: [] },
+  ];
+  it("normalizes each nonempty day to 100%, leaves empty days at zero, and shares exact stack boundaries", () => {
+    const result = buildUsageAreas(series, 3, 90, 100, "share");
+    expect(result.totals).toEqual([4, 0, 8]);
+    expect(result.maximum).toBe(100);
+    const a = vertices(result.paths[0].path);
+    const b = vertices(result.paths[1].path);
+    expect(a.slice(1, 4)).toEqual([
+      [15, 25],
+      [45, 100],
+      [75, 87.5],
+    ]);
+    expect(b.slice(1, 4)).toEqual([
+      [15, 0],
+      [45, 100],
+      [75, 0],
+    ]);
+    expect(b.slice(5).reverse()).toEqual(a.slice(0, 5));
+  });
+  it("keeps absolute totals visible and supports a single day and an empty range", () => {
+    const result = buildUsageAreas(series, 3, 90, 100, "usage");
+    expect(result.maximum).toBe(8);
+    expect(vertices(result.paths[0].path).slice(1, 4)).toEqual([
+      [15, 62.5],
+      [45, 100],
+      [75, 87.5],
+    ]);
+    const single = buildUsageAreas(series, 1, 90, 100, "usage");
+    expect(vertices(single.paths[1].path).slice(0, 3)).toEqual([
+      [0, 0],
+      [45, 0],
+      [90, 0],
+    ]);
+    expect(buildUsageAreas([], 0, 90, 100, "share")).toEqual({
+      totals: [],
+      maximum: 100,
+      paths: [],
+    });
+    expect([
+      chartDayAt(-40, 90, 3),
+      chartDayAt(45, 90, 3),
+      chartDayAt(200, 90, 3),
+    ]).toEqual([0, 1, 2]);
+  });
+});
