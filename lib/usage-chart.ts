@@ -27,6 +27,7 @@ export type ChartSeries = ChartDetail & {
   tokens: number;
   unknown: boolean;
   details: ChartDetail[];
+  models: ChartDetail[];
 };
 
 export function chartAgent(id: string, name: string) {
@@ -84,6 +85,7 @@ export function buildUsageChart(
         values: days.map(() => 0),
         unknownDays: days.map(() => false),
         details: [],
+        models: [],
       };
       groups.set(group.id, series);
     }
@@ -94,18 +96,25 @@ export function buildUsageChart(
     series.tokens += row.processedTokens;
     series.unknown ||= row.pricingStatus === "unknown";
     series.unknownDays[index] ||= unknown;
-    let detail = series.details.find((item) => item.id === row.agentId);
-    if (!detail) {
-      detail = {
-        id: row.agentId,
-        name: row.agentName,
-        values: days.map(() => 0),
-        unknownDays: days.map(() => false),
-      };
-      series.details.push(detail);
+    const detailGroups = [
+      { items: series.details, id: row.agentId, name: row.agentName },
+    ];
+    if (dimension === "agent")
+      detailGroups.push({ items: series.models, ...chartGroup(row, "model") });
+    for (const group of detailGroups) {
+      let detail = group.items.find((item) => item.id === group.id);
+      if (!detail) {
+        detail = {
+          id: group.id,
+          name: group.name,
+          values: days.map(() => 0),
+          unknownDays: days.map(() => false),
+        };
+        group.items.push(detail);
+      }
+      detail.values[index] += value;
+      detail.unknownDays[index] ||= unknown;
     }
-    detail.values[index] += value;
-    detail.unknownDays[index] ||= unknown;
   }
   return [...groups.values()].sort(
     (a, b) =>

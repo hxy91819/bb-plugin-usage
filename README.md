@@ -142,7 +142,7 @@ Recorded and unpriced requests are kept in separate aggregate buckets so a recor
 
 ### Usage chart
 
-The daily chart uses stacked areas. Switch between **Agents**, **Models**, and
+The daily chart opens in absolute **Usage**, using stacked areas. Switch between **Agents**, **Models**, and
 **Providers**, and between absolute **Usage** and **Share %**. Cost and token
 metrics use the same grouping; empty days stay empty. Cost shares use priced
 usage only and the tooltip identifies unpriced usage.
@@ -154,3 +154,9 @@ for GPT, Claude and Gemini; actual model names such as Qwen Max and Codex Max re
 The chart supports left/right arrow keys and Escape. These are display projections
 of the existing dashboard records; source records, pricing and detailed tables
 retain their original identities.
+
+Agent colors retain their familiar brand palette. Model charts use the corresponding
+brand family with tonal variants (GPT/Codex green, Claude orange, Gemini blue).
+Hover or focus an Agent in the chart legend to inspect its models over the selected
+period. Hover its chart area for that day's model mix; Codex profile detail remains
+available in the same daily tooltip. Reasoning variants share one model entry.

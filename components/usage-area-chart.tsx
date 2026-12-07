@@ -39,6 +39,7 @@ export function UsageAreaChart({
   const [width, setWidth] = useState(800);
   const [hover, setHover] = useState<number | null>(null);
   const [pinned, setPinned] = useState(false);
+  const [selectedSeries, setSelectedSeries] = useState<string | null>(null);
   const clip = useId();
   const height = compactView ? 260 : 322;
   const inset = { left: 64, top: 12, right: 8, bottom: 30 };
@@ -89,11 +90,19 @@ export function UsageAreaChart({
       )
         return;
       setHover(null);
+      setSelectedSeries(null);
       setPinned(false);
     };
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [pinned]);
+
+  const selectSeries = (target: EventTarget | null) =>
+    setSelectedSeries(
+      target instanceof Element
+        ? target.getAttribute("data-usage-series")
+        : null,
+    );
 
   const point = (clientX: number) => {
     const rect = container.current
@@ -114,7 +123,7 @@ export function UsageAreaChart({
       ref={container}
       className="relative min-w-0"
       onPointerLeave={(event) => {
-        if (event.pointerType !== "touch" && !pinned) setHover(null);
+        if (event.pointerType !== "touch" && !pinned) { setHover(null); setSelectedSeries(null); }
       }}
     >
       <svg
@@ -129,11 +138,12 @@ export function UsageAreaChart({
           setHover((current) => current ?? Math.max(0, days.length - 1))
         }
         onBlur={() => {
-          if (!pinned) setHover(null);
+          if (!pinned) { setHover(null); setSelectedSeries(null); }
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             setHover(null);
+            setSelectedSeries(null);
             setPinned(false);
             return;
           }
@@ -153,10 +163,12 @@ export function UsageAreaChart({
         onPointerMove={(event) => {
           if (event.pointerType !== "touch") {
             setPinned(false);
+            selectSeries(event.target);
             point(event.clientX);
           }
         }}
         onPointerDown={(event) => {
+          selectSeries(event.target);
           if (event.pointerType === "touch")
             touchStart.current = { x: event.clientX, y: event.clientY };
           else point(event.clientX);
@@ -169,6 +181,7 @@ export function UsageAreaChart({
             start &&
             Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 8
           ) {
+            selectSeries(event.target);
             point(event.clientX);
             setPinned(true);
           }
@@ -240,6 +253,7 @@ export function UsageAreaChart({
             {layout.paths.map((area, areaIndex) => (
               <path
                 key={area.id}
+                data-usage-series={area.id}
                 d={area.path}
                 fill={`url(#${clip}-fill-${areaIndex})`}
               />
@@ -314,6 +328,43 @@ export function UsageAreaChart({
                     </span>
                   </span>
                 </div>
+                {item.models.length > 0 &&
+                  (selectedSeries === null || selectedSeries === item.id) && (
+                    <div className="mt-2 pl-3.5">
+                      <div className="mb-1 text-muted-foreground">Models</div>
+                      {item.models
+                        .filter(
+                          (model) =>
+                            model.values[index] > 0 || model.unknownDays[index],
+                        )
+                        .sort((a, b) => b.values[index] - a.values[index])
+                        .map((model) => (
+                          <div
+                            key={model.id}
+                            className="mt-1 flex items-start justify-between gap-3"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className="size-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: colorFor(model.id) }}
+                              />
+                              <span className="break-all">{model.name}</span>
+                            </span>
+                            <span className="shrink-0 tabular-nums">
+                              {valueLabel(
+                                model.values[index],
+                                model.unknownDays[index],
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                {item.details.length > 1 && (
+                  <div className="mt-2 pl-3.5 text-muted-foreground">
+                    {item.models.length ? "Profiles" : "Agents"}
+                  </div>
+                )}
                 {item.details.length > 1 &&
                   item.details
                     .filter(

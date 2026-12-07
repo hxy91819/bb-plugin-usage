@@ -124,6 +124,52 @@ describe("usage chart grouping", () => {
     ]);
   });
 
+  it("shows an Agent's model mix across profiles without splitting effort", () => {
+    const rows = [
+      row({ model: "gpt-6.1-sol-high" }),
+      row({
+        agentId: "codex-work",
+        agentName: "Codex Work",
+        model: "gpt-6.1-sol-xhigh",
+        processedTokens: 30,
+      }),
+      row({
+        agentId: "codex-work",
+        agentName: "Codex Work",
+        model: "claude-opus-4.7",
+        modelProviderId: "anthropic",
+        processedTokens: 20,
+      }),
+      row({ day: days[1], model: "gpt-6.1-sol", processedTokens: 70 }),
+      row({
+        day: days[1],
+        model: "unknown-model",
+        pricingStatus: "unknown",
+        costUsd: 0,
+        processedTokens: 4,
+      }),
+    ];
+    const [agent] = buildUsageChart(rows, days, "agent", "tokens");
+    expect(agent.models.map((item) => [item.name, item.values])).toEqual([
+      ["gpt-6.1-sol", [40, 70, 0]],
+      ["claude-opus-4.7", [20, 0, 0]],
+      ["unknown-model", [0, 4, 0]],
+    ]);
+    expect(agent.details.map((item) => [item.name, item.values])).toEqual([
+      ["Codex", [10, 74, 0]],
+      ["Codex Work", [50, 0, 0]],
+    ]);
+    const [costs] = buildUsageChart(rows, days, "agent", "cost");
+    expect(
+      costs.models.find((item) => item.name === "unknown-model")?.unknownDays,
+    ).toEqual([false, true, false]);
+    expect(
+      buildUsageChart(rows, days, "model", "tokens").every(
+        (item) => item.models.length === 0,
+      ),
+    ).toBe(true);
+  });
+
   it("retains provider grouping and unpriced usage without mislabeling tokens", () => {
     const rows = [
       row(),
