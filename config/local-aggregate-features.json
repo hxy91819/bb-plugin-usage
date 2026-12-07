@@ -276,6 +276,14 @@
         "aggregateCommit": "2eeabe950edb92330f39ff76895e606becb6d527"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-agent-model-details",
+      "lastPackaged": {
+        "sourceCommit": "23dd19aee9349e25b81e244c54c9e4664f81d991",
+        "aggregateCommit": "e70597d9a7790ceabc98813e4b4c3d5e66c38252"
+      },
+      "upstreamIssues": []
     }
   ]
 }

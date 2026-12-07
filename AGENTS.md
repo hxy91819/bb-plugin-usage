@@ -44,4 +44,5 @@ Use `$open-source-fork-maintenance` before upstream synchronization, aggregate r
 | feature/antigravity-usage | 40e399b | b966016 | Not submitted upstream |
 | feature/usage-area-chart | d7a6f20 | 42f8744 | Not submitted upstream; supersedes daily bars while retaining their stack prerequisite |
 | feature/usage-area-smoothing | a4fa948 | 2eeabe9 | Not submitted upstream; smooth usage area boundaries and tonal fills |
+| feature/usage-agent-model-details | 23dd19a | e70597d | Not submitted upstream |
 <!-- open-source-fork-maintenance:end -->
