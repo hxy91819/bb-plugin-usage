@@ -9,10 +9,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useMediaQuery } from "@/components/ui/hooks/use-media-query";
 import { ProviderLimitsSkeleton, UsageDashboardSkeleton } from "@/components/usage-dashboard-skeleton";
-import { ProviderLogo, BRAND_COLORS, modelLogoId } from "@/components/provider-logo";
+import { ProviderLogo, modelLogoId } from "@/components/provider-logo";
 import { BreakdownDonut } from "@/components/breakdown-donut";
 import { UsageAreaChart } from "@/components/usage-area-chart";
-import { buildUsageChart, chartAgent, type ChartDimension, type ChartScale } from "@/lib/usage-chart";
+import { usageSeriesColor as providerColor, USAGE_SERIES_COLORS as FALLBACK_PROVIDER_COLORS } from "@/components/usage-chart-colors";
+import { buildUsageChart, chartAgent, type ChartDimension, type ChartScale, type ChartSeries } from "@/lib/usage-chart";
 import { paginateItems } from "@/lib/pagination";
 import { buildBreakdownDonut } from "@/lib/breakdown-donut";
 import { compareUsage, nextUsageSort, type MetricMode, type UsageSort } from "@/lib/usage-sort";
@@ -121,16 +122,6 @@ type DashboardData = {
   sync: UsageSyncSnapshot;
   notice: string;
 };
-
-const FALLBACK_PROVIDER_COLORS = ["#0EA5E9", "#F59E0B", "#EC4899", "#14B8A6", "#8B5CF6", "#EF4444", "#84CC16", "#6366F1", "#F97316", "#06B6D4"];
-
-function providerColor(providerId: string) {
-  const normalizedId = providerId.toLowerCase();
-  if (BRAND_COLORS[normalizedId]) return BRAND_COLORS[normalizedId];
-  let hash = 0;
-  for (const character of normalizedId) hash = ((hash << 5) - hash + character.charCodeAt(0)) | 0;
-  return FALLBACK_PROVIDER_COLORS[Math.abs(hash) % FALLBACK_PROVIDER_COLORS.length];
-}
 
 function money(value: number) {
   return new Intl.NumberFormat("en-US", {
@@ -456,20 +447,34 @@ function RowBadge({ children }: { children: React.ReactNode }) {
   return <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">{children}</span>;
 }
 
-function ChartLegend({ providers }: { providers: Array<{ id: string; name: string }> }) {
+function ChartLegend({ providers, mode, range }: { providers: ChartSeries[]; mode: MetricMode; range: Range }) {
   if (providers.length === 0) return null;
+  const formatValue = mode === "cost" ? money : compact;
   return (
-    <div
-      aria-label="Chart series"
-      className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground"
-    >
-      {providers.map((item) => (
-        <span key={item.id} className="flex items-center gap-1.5 whitespace-nowrap">
-          <ProviderLogo id={item.id} name={item.name} size="sm" />
-          {item.name}
-        </span>
-      ))}
-    </div>
+    <TooltipProvider delayDuration={150}>
+      <div aria-label="Chart series" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+        {providers.map(item => {
+          const label = <>
+            {item.id.startsWith("model:") ? <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(item.id) }} /> : <ProviderLogo id={item.id} name={item.name} size="sm" />}
+            {item.name}
+          </>;
+          if (!item.models.length) return <span key={item.id} className="flex items-center gap-1.5 whitespace-nowrap">{label}</span>;
+          const models = item.models.map(model => ({ ...model, value: model.values.reduce((sum, value) => sum + value, 0) }))
+            .filter(model => model.value > 0 || model.unknownDays.some(Boolean)).sort((a,b) => b.value-a.value || a.name.localeCompare(b.name));
+          return <Tooltip key={item.id}>
+            <TooltipTrigger asChild><button type="button" className="flex items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" aria-label={`${item.name} model usage`}>{label}</button></TooltipTrigger>
+            <TooltipContent className="max-h-64 overflow-y-auto">
+              <div className="font-medium text-foreground">{item.name} · Models</div>
+              <div className="mb-2 text-muted-foreground">Last {range} days · {mode === "cost" ? "Cost" : "Tokens"}</div>
+              {models.map(model => <div key={model.id} className="mt-1 flex items-start justify-between gap-4">
+                <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(model.id) }} /><span className="break-all">{model.name}</span></span>
+                <span className="shrink-0 tabular-nums">{formatValue(model.value)}{model.unknownDays.some(Boolean) ? " + unpriced" : ""}</span>
+              </div>)}
+            </TooltipContent>
+          </Tooltip>;
+        })}
+      </div>
+    </TooltipProvider>
   );
 }
 
@@ -805,7 +810,7 @@ function UsageDashboard() {
   const providerLimitsRequestId = useRef(0);
   const { range, machine, showUsageLimits } = useUsageToolbar();
   const [chartGroup, setChartGroup] = useState<DimensionMode>("agent");
-  const [chartScale, setChartScale] = useState<ChartScale>("share");
+  const [chartScale, setChartScale] = useState<ChartScale>("usage");
   const [chartMode, setChartMode] = useState<MetricMode>("tokens");
   const [breakdownSort, setBreakdownSort] = useState<UsageSort>({ metric: "tokens", direction: "descending" });
   const [breakdownMode, setBreakdownMode] = useState<BreakdownMode>("model");
@@ -1256,7 +1261,7 @@ function UsageDashboard() {
                       <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} formatAxisValue={chartMode === "cost" ? chartMoney : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} compactView={compactView} />
                     </div>
                     <div className="mt-2">
-                      <ChartLegend providers={activeProviders} />
+                      <ChartLegend providers={activeProviders} mode={chartMode} range={range} />
                     </div>
                   </div>
                   )}
@@ -1287,7 +1292,7 @@ function UsageDashboard() {
                     <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} formatAxisValue={chartMode === "cost" ? chartMoney : compact} colorFor={providerColor} label={`Daily ${chartMode} by ${chartGroup}`} />
                   </div>
                   <div className="mt-2">
-                    <ChartLegend providers={activeProviders} />
+                    <ChartLegend providers={activeProviders} mode={chartMode} range={range} />
                   </div>
                 </div>
               )}
