@@ -12,6 +12,7 @@ import { ProviderLimitsSkeleton, UsageDashboardSkeleton } from "@/components/usa
 import { ProviderLogo, modelLogoId } from "@/components/provider-logo";
 import { BreakdownDonut } from "@/components/breakdown-donut";
 import { UsageAreaChart } from "@/components/usage-area-chart";
+import { AgentModelTooltip } from "@/components/agent-model-tooltip";
 import { usageSeriesColor as providerColor, USAGE_SERIES_COLORS as FALLBACK_PROVIDER_COLORS } from "@/components/usage-chart-colors";
 import { buildUsageChart, chartAgent, type ChartDimension, type ChartScale, type ChartSeries } from "@/lib/usage-chart";
 import { paginateItems } from "@/lib/pagination";
@@ -391,20 +392,24 @@ function ProviderShareRow({
   item,
   mode,
   total,
+  range,
 }: {
-  item: { id: string; name: string; cost: number; tokens: number; unknown?: boolean; cacheRate?: CacheHitRateGroup };
+  item: ChartSeries & { cacheRate?: CacheHitRateGroup };
   mode: MetricMode;
   total: number;
+  range: Range;
 }) {
   const value = mode === "cost" ? item.cost : item.tokens;
   const share = total > 0 ? (value / total) * 100 : 0;
+  const identity = <><ProviderLogo id={item.id.startsWith("model:") ? modelLogoId(item.name) : item.id} name={item.name} size="md" /><span className="truncate">{item.name}</span></>;
   return (
     <div className="min-w-0">
       <div className="flex items-center justify-between gap-4 text-sm">
-        <span className="flex min-w-0 items-center gap-2.5 font-medium">
-          <ProviderLogo id={item.id.startsWith("model:") ? modelLogoId(item.name) : item.id} name={item.name} size="md" />
-          <span className="truncate">{item.name}</span>
-        </span>
+        {item.models.length ? <AgentModelTooltip series={item} metric={mode} periodDays={range} formatValue={mode === "cost" ? money : compact}>
+          <button type="button" className="flex min-w-0 items-center gap-2.5 rounded text-left font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label={`${item.name} model usage summary`}>
+            {identity}
+          </button>
+        </AgentModelTooltip> : <span className="flex min-w-0 items-center gap-2.5 font-medium">{identity}</span>}
         <span className="shrink-0 tabular-nums">
           {mode === "cost"
             ? <PricedCost cost={item.cost} unknown={item.unknown} />
@@ -449,33 +454,15 @@ function RowBadge({ children }: { children: React.ReactNode }) {
 
 function ChartLegend({ providers, mode, range }: { providers: ChartSeries[]; mode: MetricMode; range: Range }) {
   if (providers.length === 0) return null;
-  const formatValue = mode === "cost" ? money : compact;
-  return (
-    <TooltipProvider delayDuration={150}>
-      <div aria-label="Chart series" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
-        {providers.map(item => {
-          const label = <>
-            {item.id.startsWith("model:") ? <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(item.id) }} /> : <ProviderLogo id={item.id} name={item.name} size="sm" />}
-            {item.name}
-          </>;
-          if (!item.models.length) return <span key={item.id} className="flex items-center gap-1.5 whitespace-nowrap">{label}</span>;
-          const models = item.models.map(model => ({ ...model, value: model.values.reduce((sum, value) => sum + value, 0) }))
-            .filter(model => model.value > 0 || model.unknownDays.some(Boolean)).sort((a,b) => b.value-a.value || a.name.localeCompare(b.name));
-          return <Tooltip key={item.id}>
-            <TooltipTrigger asChild><button type="button" className="flex items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" aria-label={`${item.name} model usage`}>{label}</button></TooltipTrigger>
-            <TooltipContent className="max-h-64 overflow-y-auto">
-              <div className="font-medium text-foreground">{item.name} · Models</div>
-              <div className="mb-2 text-muted-foreground">Last {range} days · {mode === "cost" ? "Cost" : "Tokens"}</div>
-              {models.map(model => <div key={model.id} className="mt-1 flex items-start justify-between gap-4">
-                <span className="flex min-w-0 items-center gap-1.5"><span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(model.id) }} /><span className="break-all">{model.name}</span></span>
-                <span className="shrink-0 tabular-nums">{formatValue(model.value)}{model.unknownDays.some(Boolean) ? " + unpriced" : ""}</span>
-              </div>)}
-            </TooltipContent>
-          </Tooltip>;
-        })}
-      </div>
-    </TooltipProvider>
-  );
+  return <div aria-label="Chart series" className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+    {providers.map(item => {
+      const label = <>{item.id.startsWith("model:") ? <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(item.id) }} /> : <ProviderLogo id={item.id} name={item.name} size="sm" />}{item.name}</>;
+      if (!item.models.length) return <span key={item.id} className="flex items-center gap-1.5 whitespace-nowrap">{label}</span>;
+      return <AgentModelTooltip key={item.id} series={item} metric={mode} periodDays={range} formatValue={mode === "cost" ? money : compact}>
+        <button type="button" className="flex items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" aria-label={`${item.name} model usage`}>{label}</button>
+      </AgentModelTooltip>;
+    })}
+  </div>;
 }
 
 const CARD_CLASSES = "rounded-xl border border-border/70 bg-muted/[0.08]";
@@ -1239,7 +1226,7 @@ function UsageDashboard() {
                 {!stackedView && (
                   <div className="mt-7 min-h-0 flex-1 space-y-6 overflow-y-auto pr-3">
                     {providerTotals.map((item) => (
-                      <ProviderShareRow key={item.id} item={item} mode={chartMode} total={metricTotal} />
+                      <ProviderShareRow key={item.id} item={item} mode={chartMode} total={metricTotal} range={range} />
                     ))}
                   </div>
                 )}
@@ -1303,7 +1290,7 @@ function UsageDashboard() {
                   <div className={`overflow-hidden ${CARD_CLASSES}`}>
                     {providerTotals.map((item) => (
                       <div key={item.id} className="border-t border-border/60 px-4 py-3.5 first:border-t-0">
-                        <ProviderShareRow item={item} mode={chartMode} total={metricTotal} />
+                        <ProviderShareRow item={item} mode={chartMode} total={metricTotal} range={range} />
                       </div>
                     ))}
                   </div>

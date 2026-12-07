@@ -123,7 +123,10 @@ export function UsageAreaChart({
       ref={container}
       className="relative min-w-0"
       onPointerLeave={(event) => {
-        if (event.pointerType !== "touch" && !pinned) { setHover(null); setSelectedSeries(null); }
+        if (event.pointerType !== "touch" && !pinned) {
+          setHover(null);
+          setSelectedSeries(null);
+        }
       }}
     >
       <svg
@@ -138,7 +141,10 @@ export function UsageAreaChart({
           setHover((current) => current ?? Math.max(0, days.length - 1))
         }
         onBlur={() => {
-          if (!pinned) { setHover(null); setSelectedSeries(null); }
+          if (!pinned) {
+            setHover(null);
+            setSelectedSeries(null);
+          }
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
