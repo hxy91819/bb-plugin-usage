@@ -284,6 +284,14 @@
         "aggregateCommit": "e70597d9a7790ceabc98813e4b4c3d5e66c38252"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-date-axis",
+      "lastPackaged": {
+        "sourceCommit": "5843498cc439057ee8e00be9fe7a801c6e427998",
+        "aggregateCommit": "9f63f7bc7e69b7415bebdb8806503724e54a52f3"
+      },
+      "upstreamIssues": []
     }
   ]
 }
