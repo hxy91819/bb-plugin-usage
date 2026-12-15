@@ -25,7 +25,8 @@ import { getEmptyUsageView, getSourceIssueMessage } from "@/lib/usage-view-state
 import { clampPercent, formatLimitReset, formatLimitValue, isLimitVisibleOnMachine, maskEmailAddresses, type UnifiedProviderLimit } from "@/lib/provider-limits";
 import { formatLocalMoney, localCurrency, usdToLocalRate } from "@/lib/local-currency";
 
-type Range = 7 | 30 | 90;
+const usageRanges = [7, 14, 30, 90] as const;
+type Range = (typeof usageRanges)[number];
 type BreakdownMode = "model" | "project" | "day";
 type DimensionMode = ChartDimension;
 type CacheHitRateMode = "agent" | "model";
@@ -703,7 +704,7 @@ function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
         contentWidth={148}
         fill
         triggerLabel={`Last ${toolbar.range} days`}
-        options={[7, 30, 90].map((value) => ({ value: String(value), label: `Last ${value} days` }))}
+        options={usageRanges.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
       />
     </div>
   );
