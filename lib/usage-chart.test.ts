@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildUsageAreas, buildUsageChart, chartDayAt } from "./usage-chart";
+import { buildUsageAreas, buildUsageChart, chartDateTicks, chartDayAt } from "./usage-chart";
 
 const days = ["2026-12-01", "2026-12-02", "2026-12-03"];
 const row = (
@@ -274,5 +274,28 @@ describe("stacked usage area geometry", () => {
       chartDayAt(45, 90, 3),
       chartDayAt(200, 90, 3),
     ]).toEqual([0, 1, 2]);
+  });
+});
+
+describe("usage date axis", () => {
+  it("aligns each date with its daily value on wide weekly charts", () => {
+    expect(chartDateTicks(7, 700)).toEqual(
+      Array.from({ length: 7 }, (_, day) => ({ day, x: day * 100 + 50 })),
+    );
+  });
+
+  it.each([7, 14, 30, 90])("keeps both ends of %i days visible as space shrinks", (count) => {
+    expect(chartDateTicks(count, 600)).toHaveLength(7);
+    for (const width of [128, 230, 320, 450, 600]) {
+      const ticks = chartDateTicks(count, width);
+      expect(ticks[0].day).toBe(0);
+      expect(ticks.at(-1)?.day).toBe(count - 1);
+      if (width <= 320) expect(ticks.length).toBeLessThan(7);
+      for (const [i, tick] of ticks.entries()) {
+        expect(tick.x).toBeGreaterThanOrEqual(30);
+        expect(tick.x).toBeLessThanOrEqual(width - 30);
+        if (i) expect(tick.x - ticks[i - 1].x).toBeGreaterThanOrEqual(60);
+      }
+    }
   });
 });

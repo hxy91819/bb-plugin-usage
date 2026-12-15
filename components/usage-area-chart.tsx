@@ -1,18 +1,26 @@
 import { useEffect, useId, useRef, useState } from "react";
 import {
   buildUsageAreas,
+  chartDateTicks,
   chartDayAt,
   type ChartScale,
   type ChartSeries,
 } from "@/lib/usage-chart";
 
-function dayLabel(day: string, full = false) {
+function dateFormatter(full: boolean) {
   return new Intl.DateTimeFormat(undefined, {
     month: "short",
     day: "numeric",
     ...(full ? { year: "numeric" } : {}),
     timeZone: "UTC",
-  }).format(new Date(`${day}T00:00:00Z`));
+  });
+}
+
+const shortDate = dateFormatter(false);
+const fullDate = dateFormatter(true);
+
+function dayLabel(day: string, full = false) {
+  return (full ? fullDate : shortDate).format(new Date(`${day}T00:00:00Z`));
 }
 
 export function UsageAreaChart({
@@ -277,27 +285,17 @@ export function UsageAreaChart({
             />
           )}
         </g>
-        {[...new Set([0, Math.floor((days.length - 1) / 2), days.length - 1])]
-          .filter((day) => day >= 0)
-          .map((day) => (
-            <text
-              key={days[day]}
-              x={
-                day === 0
-                  ? inset.left
-                  : day === days.length - 1
-                    ? inset.left + plotWidth
-                    : inset.left + ((day + 0.5) * plotWidth) / days.length
-              }
-              y={height - 7}
-              textAnchor={
-                day === 0 ? "start" : day === days.length - 1 ? "end" : "middle"
-              }
-              className="fill-muted-foreground text-xs tabular-nums"
-            >
-              {dayLabel(days[day])}
-            </text>
-          ))}
+        {chartDateTicks(days.length, plotWidth).map(({ day, x }) => (
+          <text
+            key={days[day]}
+            x={inset.left + x}
+            y={height - 7}
+            textAnchor="middle"
+            className="fill-muted-foreground text-xs tabular-nums"
+          >
+            {dayLabel(days[day])}
+          </text>
+        ))}
       </svg>
       {index !== null && days[index] && (
         <div

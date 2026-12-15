@@ -30,7 +30,8 @@ import { providerResetAction, resetCreditExpiry } from "@/lib/provider-resets";
 import { limitAccountLabel, limitCardNotice, limitStatusTag, type LimitCardNotice } from "@/lib/limit-card";
 import { buildUsageTrends, hasTrendUsage, isUnknownValue, MIX_OTHER_KEY, type TrendDirection, type TrendMetric, type TrendMixShift, type TrendPeriod, type TrendSeries } from "@/lib/usage-trends";
 
-type Range = 7 | 30 | 90;
+const usageRanges = [7, 14, 30, 90] as const;
+type Range = (typeof usageRanges)[number];
 type BreakdownMode = "model" | "project" | "day";
 type DimensionMode = ChartDimension;
 type CacheHitRateMode = "agent" | "model";
@@ -1119,7 +1120,7 @@ function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
         contentWidth={148}
         fill
         triggerLabel={`Last ${toolbar.range} days`}
-        options={[7, 30, 90].map((value) => ({ value: String(value), label: `Last ${value} days` }))}
+        options={usageRanges.map((value) => ({ value: String(value), label: `Last ${value} days` }))}
       />
     </div>
   );

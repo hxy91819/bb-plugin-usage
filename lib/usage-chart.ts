@@ -123,6 +123,21 @@ export function buildUsageChart(
   );
 }
 
+export function chartDateTicks(count: number, width: number) {
+  const spacing = 64;
+  for (let size = Math.min(count, 7); size >= 2; size--) {
+    const ticks = Array.from({ length: size }, (_, i) => {
+      const day = Math.round((i * (count - 1)) / (size - 1));
+      const center = ((day + 0.5) * width) / count;
+      const x = Math.max(spacing / 2, Math.min(width - spacing / 2, center));
+      return { day, x };
+    });
+    if (ticks.every(({ x }, i) => i === 0 || x - ticks[i - 1].x >= spacing))
+      return ticks;
+  }
+  return count ? [{ day: 0, x: width / 2 }] : [];
+}
+
 export function chartDayAt(x: number, width: number, count: number) {
   return Math.min(
     Math.max(0, count - 1),
