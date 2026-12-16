@@ -2383,13 +2383,13 @@ describe("retained usage through the real sync path", () => {
   // Drives the unmodified plugin factory end-to-end through its public sync()
   // RPC (like the Antigravity regression test above); the mutable `state`
   // object lets each subsequent sync serve a different pi scan.
-  async function bootHarness(state: { rows: Array<Record<string, unknown>>; failureCount: number; codexHomes?: string }, targetAgent = "pi") {
+  async function bootHarness(state: { rows: Array<Record<string, unknown>>; failureCount: number; codexHomes?: string; piSessionRoots?: string }, targetAgent = "pi") {
     const db = new Database(":memory:");
     let handlers: { sync: () => unknown; dashboard: () => Promise<{ sync: { running: boolean } }> } | undefined;
     const commandsByTerminalId = new Map<string, string>();
     const stagedFiles = new Map<string, string>();
     const bb = {
-      settings: { define: vi.fn(() => ({ get: async () => ({ codexHomes: state.codexHomes ?? "", piSessionRoots: "", primeSessionRoots: "" }) })) },
+      settings: { define: vi.fn(() => ({ get: async () => ({ codexHomes: state.codexHomes ?? "", piSessionRoots: state.piSessionRoots ?? "", primeSessionRoots: "" }) })) },
       storage: {
         database: vi.fn(() => db),
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
@@ -2464,6 +2464,31 @@ describe("retained usage through the real sync path", () => {
       state.rows = [];
       await syncAgain();
       expect(totals(db)).toEqual({ count: 3, tokens: 4500, cost: 4.5 });
+    } finally { db.close(); }
+  });
+
+  it("preserves the existing Pi source and missing history as bridge and custom roots are added", async () => {
+    setPricingCatalog(catalog(1000), "pi-bridge-v1");
+    const state = { rows: [piRow({ project: "legacy-project" })], failureCount: 0, piSessionRoots: "" };
+    const { db, syncAgain } = await bootHarness(state, "pi");
+    try {
+      const legacySourceId = createHash("sha256")
+        .update(["host-1", "pi", "host-json-scan-v1", "/home/user/.pi/agent/sessions", "/home/user/.bb/pi-bridge-sessions"].join("\0")).digest("hex");
+      expect(db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='pi'").all())
+        .toEqual([{ id: legacySourceId }]);
+      const previousRootReference = db.prepare("SELECT root_reference ref FROM usage_sources WHERE source_id=?").get(legacySourceId);
+      state.piSessionRoots = "~/custom-pi";
+      state.rows = [piRow({ project: "bridge-project" })];
+      await syncAgain();
+      expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
+      expect(db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='pi'").all())
+        .toEqual([{ id: legacySourceId }]);
+      expect(db.prepare("SELECT root_reference ref FROM usage_sources WHERE source_id=?").get(legacySourceId))
+        .not.toEqual(previousRootReference);
+      expect(db.prepare("SELECT DISTINCT source_id id FROM usage_event_sources").all()).toEqual([{ id: legacySourceId }]);
+      state.rows = [];
+      await syncAgain();
+      expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
     } finally { db.close(); }
   });
 

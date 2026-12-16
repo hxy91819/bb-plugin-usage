@@ -1166,3 +1166,49 @@ it("collects provider-pi bridge sessions without double-counting adopted legacy 
   expect(cachedRescan).toMatchObject({ fileCount: 3, reusedFileCount: 3, changedFileCount: 0, failureCount: 0 });
   expect(cachedRescan.rows).toEqual(afterAdoption.rows);
 });
+
+it("does not resurrect a cached legacy Pi copy when pi-bridge-sessions fails discovery after adoption", async () => {
+  const directory = await temporaryDirectory();
+  const legacyDir = join(directory, ".bb", "pi-bridge-sessions");
+  const bridgeDir = join(directory, ".bb", "plugins", "provider-pi", "bridge-data", "sessions");
+  const cachePath = join(directory, "cache.json");
+  await mkdir(legacyDir, { recursive: true });
+  await mkdir(bridgeDir, { recursive: true });
+
+  const msg = (id: string, timestamp: string, input: number, output: number, cost: number) => JSON.stringify({
+    type: "message", id, timestamp, message: {
+      role: "assistant", provider: "anthropic", model: "claude-opus-5-5",
+      usage: { input, output, cacheRead: 0, cacheWrite: 0, cost: { total: cost } },
+    },
+  });
+  const header = JSON.stringify({ type: "session", version: 3, id: "sess-fail", timestamp: "2026-12-06T00:00:00Z", cwd: "/work/app" });
+
+  await writeFile(join(legacyDir, "pi_legacy-only.jsonl"), [
+    header,
+    msg("m1", "2026-12-06T10:00:00Z", 100, 10, 0.1),
+  ].join("\n"));
+  const adoptedInitial = [
+    header,
+    msg("m2", "2026-12-07T01:00:00Z", 200, 20, 0.2),
+  ].join("\n");
+  await writeFile(join(legacyDir, "pi_adopted.jsonl"), adoptedInitial);
+
+  // Prime cache with both legacy sessions before adoption.
+  const initial = await scan("pi", [bridgeDir, legacyDir], cachePath);
+  expect(initial).toMatchObject({ fileCount: 2, failureCount: 0 });
+  expect(initial.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(300);
+
+  // Adopt pi_adopted.jsonl into bridge-data/sessions and break discovery of legacyDir.
+  await writeFile(join(bridgeDir, "pi_adopted.jsonl"), [
+    adoptedInitial,
+    msg("m3", "2026-12-07T02:00:00Z", 50, 5, 0.05),
+  ].join("\n"));
+  await rm(legacyDir, { recursive: true, force: true });
+  await symlink(legacyDir, legacyDir);
+
+  const partial = await scan("pi", [bridgeDir, legacyDir], cachePath);
+  expect(partial).toMatchObject({ fileCount: 1, failureCount: 1 });
+  // legacy-only (100) rescued from cache + adopted bridge copy (200 + 50) = 350, NOT 550.
+  expect(partial.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(350);
+  expect(partial.rows.reduce((sum, row) => sum + row.outputTokens, 0)).toBe(35);
+});

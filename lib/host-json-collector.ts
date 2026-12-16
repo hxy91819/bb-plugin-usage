@@ -718,6 +718,29 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
         && path.basename(providerDir) === "provider-pi";
     }).map((filePath) => path.basename(filePath)))
     : null;
+  if (adoptedPiBridgeFiles && adoptedPiBridgeFiles.size > 0) {
+    // Evict cached legacy copies up front so a failed read of pi-bridge-sessions
+    // (discoveryFailed) cannot rescue an adopted session and count it twice.
+    const legacyRoots = new Set(input.roots.filter((root) => path.basename(root) === "pi-bridge-sessions"));
+    for (const filePath of uniquePaths) {
+      const sessionsDir = path.dirname(filePath);
+      const bridgeDataDir = path.dirname(sessionsDir);
+      const providerDir = path.dirname(bridgeDataDir);
+      if (path.basename(sessionsDir) === "sessions"
+        && path.basename(bridgeDataDir) === "bridge-data"
+        && path.basename(providerDir) === "provider-pi") {
+        const pluginsDir = path.dirname(providerDir);
+        if (path.basename(pluginsDir) === "plugins") {
+          legacyRoots.add(path.join(path.dirname(pluginsDir), "pi-bridge-sessions"));
+        }
+      }
+    }
+    for (const legacyRoot of legacyRoots) {
+      for (const fileName of adoptedPiBridgeFiles) {
+        delete cache.files[crypto.createHash("sha256").update(path.join(legacyRoot, fileName)).digest("hex")];
+      }
+    }
+  }
   const nextFiles: Record<string, CacheEntry> = {};
   const allRows = new Map<string, HostUsageAggregate>();
   const allEvents = new Map<string, CachedUsageRow>();
