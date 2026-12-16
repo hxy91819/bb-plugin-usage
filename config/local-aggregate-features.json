@@ -292,6 +292,20 @@
         "aggregateCommit": "9f63f7bc7e69b7415bebdb8806503724e54a52f3"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "fix/semver-7.8.6",
+      "lastPackaged": {
+        "sourceCommit": "4f5b4a5cf728975b7ca83bb69a4a4d6c7be10786",
+        "aggregateCommit": "f49ad08896056dc84696b6fe8bc38c92c3557176"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 105,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/105"
+        }
+      ]
     }
   ]
 }
