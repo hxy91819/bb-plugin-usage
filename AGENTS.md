@@ -47,4 +47,5 @@ Use `$open-source-fork-maintenance` before upstream synchronization, aggregate r
 | feature/usage-agent-model-details | 23dd19a | e70597d | Not submitted upstream |
 | feature/usage-date-axis | 5843498 | 9f63f7b | Not submitted upstream |
 | fix/semver-7.8.6 | 4f5b4a5 | f49ad08 | [#105](https://github.com/MayankBansal12/bb-plugin-usage/pull/105) |
+| fix/pi-provider-bridge-sessions | 220ed54 | ac9b295 | Not submitted upstream |
 <!-- open-source-fork-maintenance:end -->

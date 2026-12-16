@@ -306,6 +306,14 @@
           "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/105"
         }
       ]
+    },
+    {
+      "branch": "fix/pi-provider-bridge-sessions",
+      "lastPackaged": {
+        "sourceCommit": "220ed541e324e12a0f0fcdea76c597870070102f",
+        "aggregateCommit": "ac9b2957ba5e99b705147e132f4a1940e1c768e2"
+      },
+      "upstreamIssues": []
     }
   ]
 }
