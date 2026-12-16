@@ -561,10 +561,11 @@ async function syncJsonAgent(
     });
     // Preserve the original Codex and Pi source identities as bridge and custom roots
     // are added, so reconciliation keeps history whose logs are no longer present.
+    const piBridgeSessionsRoot = `${home}/.bb/plugins/provider-pi/bridge-data/sessions`;
     const sourceRoots = agentId === "codex"
       ? [`${home}/.codex/sessions`]
       : agentId === "pi"
-        ? [`${home}/.pi/agent/sessions`, `${home}/.bb/pi-bridge-sessions`]
+        ? roots.filter((root) => root !== piBridgeSessionsRoot)
         : roots;
     const sourceId = opaqueId(machine.id, agentId, "host-json-scan-v1", ...sourceRoots);
     const complete = scan.failureCount === 0;
