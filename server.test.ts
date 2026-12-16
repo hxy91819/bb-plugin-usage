@@ -149,6 +149,7 @@ describe("JSON agent roots", () => {
   it("includes the bb pi provider bridge session directory by default", () => {
     expect(jsonAgentRoots("/home/user", "pi", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.pi/agent/sessions",
+      "/home/user/.bb/plugins/provider-pi/bridge-data/sessions",
       "/home/user/.bb/pi-bridge-sessions",
     ]);
   });
@@ -159,6 +160,7 @@ describe("JSON agent roots", () => {
       primeSessionRoots: "/data/prime/sessions",
     })).toEqual([
       "/home/user/.pi/agent/sessions",
+      "/home/user/.bb/plugins/provider-pi/bridge-data/sessions",
       "/home/user/.bb/pi-bridge-sessions",
       "/data/pi",
     ]);

@@ -708,6 +708,16 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   // the primary home rather than to whichever account path happens to sort
   // earlier.
   const uniquePaths = [...new Set(discovered)].sort().concat([...new Set(accountDiscovered)].sort());
+  const adoptedPiBridgeFiles = input.agentId === "pi"
+    ? new Set(uniquePaths.filter((filePath) => {
+      const sessionsDir = path.dirname(filePath);
+      const bridgeDataDir = path.dirname(sessionsDir);
+      const providerDir = path.dirname(bridgeDataDir);
+      return path.basename(sessionsDir) === "sessions"
+        && path.basename(bridgeDataDir) === "bridge-data"
+        && path.basename(providerDir) === "provider-pi";
+    }).map((filePath) => path.basename(filePath)))
+    : null;
   const nextFiles: Record<string, CacheEntry> = {};
   const allRows = new Map<string, HostUsageAggregate>();
   const allEvents = new Map<string, CachedUsageRow>();
@@ -718,6 +728,14 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
 
   for (const filePath of uniquePaths) {
     const sourceId = crypto.createHash("sha256").update(filePath).digest("hex");
+    // BB's provider-pi copies resumed legacy sessions from ~/.bb/pi-bridge-sessions
+    // into plugins/provider-pi/bridge-data/sessions without removing the legacy file.
+    // Skip the legacy copy once the adopted session is present so history is counted once.
+    if (adoptedPiBridgeFiles && path.basename(path.dirname(filePath)) === "pi-bridge-sessions"
+      && adoptedPiBridgeFiles.has(path.basename(filePath))) {
+      delete cache.files[sourceId];
+      continue;
+    }
     const prior = cache.files[sourceId];
     try {
       const stat = await fs.promises.stat(filePath);
