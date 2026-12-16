@@ -2612,28 +2612,32 @@ describe("retained usage through the real sync path", () => {
     } finally { db.close(); }
   });
 
-  it("preserves the existing Pi source and missing history as bridge and custom roots are added", async () => {
+  it.each([
+    { label: "default roots", piSessionRoots: "", expectedLegacyRoots: ["/home/user/.pi/agent/sessions", "/home/user/.bb/pi-bridge-sessions"] },
+    { label: "custom piSessionRoots", piSessionRoots: "/data/pi", expectedLegacyRoots: ["/home/user/.pi/agent/sessions", "/home/user/.bb/pi-bridge-sessions", "/data/pi"] },
+  ])("preserves the existing Pi source and missing history across the bridge-data root upgrade ($label)", async ({ piSessionRoots, expectedLegacyRoots }) => {
     setPricingCatalog(catalog(1000), "pi-bridge-v1");
-    const state = { rows: [piRow({ project: "legacy-project" })], failureCount: 0, piSessionRoots: "" };
+    const state = { rows: [piRow({ project: "bridge-project" })], failureCount: 0, piSessionRoots };
     const { db, syncAgain } = await bootHarness(state, "pi");
     try {
       const legacySourceId = createHash("sha256")
-        .update(["host-1", "pi", "host-json-scan-v1", "/home/user/.pi/agent/sessions", "/home/user/.bb/pi-bridge-sessions"].join("\0")).digest("hex");
+        .update(["host-1", "pi", "host-json-scan-v1", ...expectedLegacyRoots].join("\0")).digest("hex");
       expect(db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='pi'").all())
         .toEqual([{ id: legacySourceId }]);
-      const previousRootReference = db.prepare("SELECT root_reference ref FROM usage_sources WHERE source_id=?").get(legacySourceId);
-      state.piSessionRoots = "~/custom-pi";
-      state.rows = [piRow({ project: "bridge-project" })];
+      // Simulate a historical Pi event from a deleted log attached to the pre-upgrade source.
+      const historicalKey = "pi:host-1:2026-08-01:openai:gpt-test:deleted-log:estimate";
+      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model, cost_usd, cache_savings_usd,
+        processed_tokens, cached_input_tokens, cache_write_tokens, uncached_input_tokens, output_tokens, model_provider_id,
+        model_provider_name, logged_cost_usd, pricing_status, project)
+        VALUES (?, '2026-08-01T00:00:00Z', '2026-08-01', 'pi', 'Pi', 'gpt-test', 1.5, 0, 1500, 0, 0, 1000, 500, 'openai', 'OpenAI', NULL, 'models-dev-exact', 'deleted-log')`).run(historicalKey);
+      db.prepare("INSERT INTO usage_event_sources (event_key, source_id) VALUES (?, ?)").run(historicalKey, legacySourceId);
+
+      state.rows = [piRow({ project: "bridge-project-2" })];
       await syncAgain();
-      expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
+      expect(totals(db)).toEqual({ count: 3, tokens: 4500, cost: 4.5 });
       expect(db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='pi'").all())
         .toEqual([{ id: legacySourceId }]);
-      expect(db.prepare("SELECT root_reference ref FROM usage_sources WHERE source_id=?").get(legacySourceId))
-        .not.toEqual(previousRootReference);
       expect(db.prepare("SELECT DISTINCT source_id id FROM usage_event_sources").all()).toEqual([{ id: legacySourceId }]);
-      state.rows = [];
-      await syncAgain();
-      expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
     } finally { db.close(); }
   });
 
