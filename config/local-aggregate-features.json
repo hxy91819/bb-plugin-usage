@@ -328,6 +328,14 @@
           "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/106"
         }
       ]
+    },
+    {
+      "branch": "fix/vitest-worktree-exclude",
+      "lastPackaged": {
+        "sourceCommit": "680ea784518529968da0881719bf945b01682617",
+        "aggregateCommit": "525bfecbc32a685c6d66a838f93ebed57d661ccd"
+      },
+      "upstreamIssues": []
     }
   ]
 }
