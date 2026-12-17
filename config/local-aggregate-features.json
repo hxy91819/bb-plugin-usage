@@ -314,6 +314,20 @@
         "aggregateCommit": "ac9b2957ba5e99b705147e132f4a1940e1c768e2"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "fix/vite-7.3.8",
+      "lastPackaged": {
+        "sourceCommit": "cfcac1c190ad791c18cbfaf39e6b1b27d430b482",
+        "aggregateCommit": "1ec0d33b5de565c91801fb83cde4a5e57616570e"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 106,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/106"
+        }
+      ]
     }
   ]
 }

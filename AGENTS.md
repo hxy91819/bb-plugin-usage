@@ -48,4 +48,5 @@ Use `$open-source-fork-maintenance` before upstream synchronization, aggregate r
 | feature/usage-date-axis | 5843498 | 9f63f7b | Not submitted upstream |
 | fix/semver-7.8.6 | 4f5b4a5 | f49ad08 | [#105](https://github.com/MayankBansal12/bb-plugin-usage/pull/105) |
 | fix/pi-provider-bridge-sessions | 220ed54 | ac9b295 | Not submitted upstream |
+| fix/vite-7.3.8 | cfcac1c | 1ec0d33 | [#106](https://github.com/MayankBansal12/bb-plugin-usage/pull/106) |
 <!-- open-source-fork-maintenance:end -->
