@@ -336,6 +336,20 @@
         "aggregateCommit": "525bfecbc32a685c6d66a838f93ebed57d661ccd"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "fix/hono-4.13.26",
+      "lastPackaged": {
+        "sourceCommit": "549db93563295a897a51d10a0d90b22d570f2ccd",
+        "aggregateCommit": "40f74e1d276afddf82163efcaa075231eec93d12"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 107,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/107"
+        }
+      ]
     }
   ]
 }
