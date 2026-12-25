@@ -108,7 +108,6 @@ export const EN_USAGE_MESSAGES = {
   modelPreferenceDetailCost: "Share of cost in the last {period} days; the tick marks each model's share in the {period} days before",
   modelPreferenceDetailTokens: "Share of tokens in the last {period} days; the tick marks each model's share in the {period} days before",
   otherWithCount: "Other ({count})",
-  otherLabel: "Other",
   wasShareBefore: "Was {share}% in the {period} days before",
   sharePointsDelta: "{sign}{points} pp",
   smallerModelSingular: "{count} smaller model",
@@ -122,9 +121,6 @@ export const EN_USAGE_MESSAGES = {
   breakdownGroupingAria: "Breakdown grouping",
   project: "Project",
   day: "Day",
-  projectsLower: "projects",
-  modelsLower: "models",
-  daysLower: "days",
   allAgents: "All agents",
   allProviders: "All providers",
   sortBy: "Sort by",
@@ -148,9 +144,6 @@ export const EN_USAGE_MESSAGES = {
   alsoUsedHere: "Also used here",
   previousBreakdownPageAria: "Previous breakdown page",
   nextBreakdownPageAria: "Next breakdown page",
-  donutShareAria: "Share of {metric} by {group}",
-  donutCountGroup: "{count} {group}",
-  donutUnpricedNote: "{count} {group} include unpriced usage; shares reflect known cost only",
 
   // Area chart & tooltips
   chartInspectAria: "{label}. Use left and right arrows to inspect daily usage.",

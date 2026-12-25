@@ -12,13 +12,11 @@ import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useMediaQuery } from "@/components/ui/hooks/use-media-query";
 import { ProviderLimitsSkeleton, UsageDashboardSkeleton } from "@/components/usage-dashboard-skeleton";
 import { ProviderLogo, modelLogoId } from "@/components/provider-logo";
-import { BreakdownDonut } from "@/components/breakdown-donut";
 import { UsageAreaChart } from "@/components/usage-area-chart";
 import { AgentModelTooltip } from "@/components/agent-model-tooltip";
 import { usageSeriesColor as providerColor, USAGE_SERIES_COLORS as FALLBACK_PROVIDER_COLORS } from "@/components/usage-chart-colors";
 import { buildUsageChart, chartAgent, type ChartDimension, type ChartScale, type ChartSeries } from "@/lib/usage-chart";
 import { paginateItems } from "@/lib/pagination";
-import { buildBreakdownDonut } from "@/lib/breakdown-donut";
 import { compareUsage, nextUsageSort, type MetricMode, type UsageSort } from "@/lib/usage-sort";
 import { cacheHitRateGroups, type CacheHitRateGroup } from "@/lib/cache-hit-rate";
 import type { UsageSyncSnapshot } from "@/lib/sync-coordinator";
@@ -1269,7 +1267,6 @@ function UsageDashboard() {
   const [mobileSection, setMobileSection] = useState<"chart" | "breakdown">("chart");
   const [cacheHitRatePage, setCacheHitRatePage] = useState(1);
   const [breakdownPage, setBreakdownPage] = useState(1);
-  const [breakdownHover, setBreakdownHover] = useState<string | null>(null);
   const [syncRequested, setSyncRequested] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const [contentWidth, setContentWidth] = useState(0);
@@ -1536,8 +1533,6 @@ function UsageDashboard() {
 
   const days = useMemo(() => rangeDays(range), [range]);
 
-  // Hooks must run before the early returns below, so the donut memo lives
-  // here even though `breakdown` is only consumed after them.
   const breakdownRows = breakdownMode === "model" ? modelBreakdown
     : breakdownMode === "project" ? projectBreakdown
     : dayBreakdown;
@@ -1545,7 +1540,6 @@ function UsageDashboard() {
     () => [...breakdownRows].sort((a, b) => compareUsage(a, b, breakdownSort)),
     [breakdownRows, breakdownSort],
   );
-  const breakdownDonut = useMemo(() => buildBreakdownDonut(breakdown, breakdownSort.metric), [breakdown, breakdownSort.metric]);
   const cacheHitRates = useMemo(() => cacheHitRateGroups(rows, cacheHitRateMode), [rows, cacheHitRateMode]);
 
   useEffect(() => setCacheHitRatePage(1), [cacheHitRateMode, machine, range]);
@@ -1619,8 +1613,6 @@ function UsageDashboard() {
   });
   const paginatedCacheHitRates = paginateItems(cacheHitRates, cacheHitRatePage, BREAKDOWN_PAGE_SIZE);
   const paginatedBreakdown = paginateItems(breakdown, breakdownPage, BREAKDOWN_PAGE_SIZE);
-  const breakdownGroupLabel = breakdownMode === "model" ? t("modelsLower") : breakdownMode === "project" ? t("projectsLower") : t("daysLower");
-  const donutBesideTable = contentWidth >= 1060;
   const activeDays = new Set(rows.map((row) => row.day)).size;
   const visibleProviderLimits = providerLimits.filter((limit) => isLimitVisibleOnMachine(limit, machine));
   const dailyChartHeading = chartMode === "cost"
@@ -1934,9 +1926,6 @@ function UsageDashboard() {
 
               {compactView ? (
                 <div className="mt-2">
-                  <div className={`mb-2 flex justify-center px-3.5 py-4 ${CARD_CLASSES}`}>
-                    <BreakdownDonut donut={breakdownDonut} rows={breakdown} mode={breakdownSort.metric} groupLabel={breakdownGroupLabel} hoveredKey={breakdownHover} onHoverKey={setBreakdownHover} formatValue={breakdownSort.metric === "cost" ? (value) => <CostValue value={value} /> : (value) => compact(value)} />
-                  </div>
                   <div className="mb-2 flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span>{t("sortBy")}</span>
                     <div className="flex items-center gap-3" role="group" aria-label={t("breakdownSortingAria")}>
@@ -1946,9 +1935,8 @@ function UsageDashboard() {
                   </div>
                   <ul className="space-y-2" aria-label={breakdownMode === "model" ? t("usageByModelAria") : breakdownMode === "project" ? t("usageByProjectAria") : t("usageByDayAria")}>
                     {paginatedBreakdown.items.map((row) => (
-                      <li key={row.key} className={`min-w-0 px-3 py-3 transition-colors ${CARD_CLASSES} ${breakdownHover === row.key ? "bg-muted/30" : ""}`} onMouseEnter={() => setBreakdownHover(row.key)} onMouseLeave={() => setBreakdownHover(null)}>
+                      <li key={row.key} className={`min-w-0 px-3 py-3 transition-colors ${CARD_CLASSES}`}>
                         <div className="flex min-w-0 items-start gap-2.5">
-                          <span className="mt-1.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: breakdownDonut.colorByKey.get(row.key) }} />
                           {breakdownMode === "model" && (
                             <span className="mt-0.5 shrink-0">
                               <ProviderLogo id={modelLogoId(row.label)} size="sm" />
@@ -1985,11 +1973,7 @@ function UsageDashboard() {
                   </ul>
                 </div>
               ) : (
-                <div className={`${stackedView ? "" : "mt-3"} ${CARD_CLASSES} ${donutBesideTable ? "flex items-stretch" : ""}`}>
-                  <div className={`flex shrink-0 items-center justify-center px-5 py-4 ${donutBesideTable ? "border-r border-border/60" : "border-b border-border/60"}`}>
-                    <BreakdownDonut donut={breakdownDonut} rows={breakdown} mode={breakdownSort.metric} groupLabel={breakdownGroupLabel} hoveredKey={breakdownHover} onHoverKey={setBreakdownHover} formatValue={breakdownSort.metric === "cost" ? (value) => <CostValue value={value} /> : (value) => compact(value)} />
-                  </div>
-                  <div className="min-w-0 flex-1 overflow-x-auto">
+                <div className={`${stackedView ? "" : "mt-3"} overflow-x-auto ${CARD_CLASSES}`}>
                   <table
                     className={`w-full border-collapse text-sm ${stackedView ? "table-fixed" : ""}`}
                     aria-label={t("usageBreakdownAria")}
@@ -2024,10 +2008,9 @@ function UsageDashboard() {
                     </thead>
                     <tbody>
                       {paginatedBreakdown.items.map((row) => (
-                        <tr key={row.key} className={`border-b border-border/60 transition-colors duration-150 hover:bg-muted/20 last:border-0 ${breakdownHover === row.key ? "bg-muted/20" : ""}`} onMouseEnter={() => setBreakdownHover(row.key)} onMouseLeave={() => setBreakdownHover(null)}>
+                        <tr key={row.key} className="border-b border-border/60 transition-colors duration-150 hover:bg-muted/20 last:border-0">
                           <td className="px-4 py-3 font-medium">
                             <span className="flex min-w-0 items-center gap-2">
-                              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: breakdownDonut.colorByKey.get(row.key) }} />
                               {breakdownMode === "model" ? (
                                 <>
                                   <ProviderLogo id={modelLogoId(row.label)} size="sm" />
@@ -2056,7 +2039,6 @@ function UsageDashboard() {
                       ))}
                     </tbody>
                   </table>
-                  </div>
                 </div>
               )}
 
