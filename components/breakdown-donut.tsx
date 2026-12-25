@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ReactNode } from "react";
 import { OTHER_SLICE_KEY, metricValue, type BreakdownDonutData, type DonutMode, type DonutRow } from "@/lib/breakdown-donut";
+import { usageI18n } from "@/lib/i18n";
 
 const SIZE = 176;
 const CENTER = SIZE / 2;
@@ -27,20 +28,24 @@ export function BreakdownDonut({
   onHoverKey: (key: string | null) => void;
   formatValue: (value: number) => ReactNode;
 }) {
+  const t = usageI18n.useT();
   const rowsByKey = useMemo(() => new Map(rows.map((row) => [row.key, row])), [rows]);
   const hoveredSlice = donut.slices.find((slice) => slice.key === hoveredKey) ?? null;
   const hoveredRow = hoveredKey ? rowsByKey.get(hoveredKey) ?? null : null;
+  const sliceLabel = (key: string, fallback: string) => (key === OTHER_SLICE_KEY ? t("otherLabel") : fallback);
   // Hovering a folded table row highlights the Other slice; the center then
   // shows that row's own numbers rather than the aggregate.
   const activeSliceKey = hoveredSlice ? hoveredSlice.key : hoveredRow ? OTHER_SLICE_KEY : null;
-  const center = hoveredSlice ?? (hoveredRow
-    ? {
-        label: hoveredRow.label,
-        value: metricValue(hoveredRow, mode),
-        share: donut.total > 0 ? metricValue(hoveredRow, mode) / donut.total : 0,
-        otherCount: 0,
-      }
-    : null);
+  const center = hoveredSlice
+    ? { ...hoveredSlice, label: sliceLabel(hoveredSlice.key, hoveredSlice.label) }
+    : (hoveredRow
+      ? {
+          label: hoveredRow.label,
+          value: metricValue(hoveredRow, mode),
+          share: donut.total > 0 ? metricValue(hoveredRow, mode) / donut.total : 0,
+          otherCount: 0,
+        }
+      : null);
 
   let offset = 0;
   return (
@@ -50,7 +55,10 @@ export function BreakdownDonut({
           width={SIZE}
           height={SIZE}
           role="img"
-          aria-label={`Share of ${mode} by ${groupLabel}`}
+          aria-label={t("donutShareAria", {
+            metric: mode === "cost" ? t("cost") : t("tokens"),
+            group: groupLabel,
+          })}
           onPointerLeave={() => onHoverKey(null)}
         >
           {donut.slices.length === 0 ? (
@@ -67,6 +75,7 @@ export function BreakdownDonut({
               const length = slice.share * 100;
               const gap = donut.slices.length > 1 && length < 99.9 ? SLICE_GAP : 0;
               const dash = Math.max(0, length - gap);
+              const displayLabel = sliceLabel(slice.key, slice.label);
               const segment = (
                 <circle
                   key={slice.key}
@@ -87,7 +96,7 @@ export function BreakdownDonut({
                   onFocus={() => onHoverKey(slice.key)}
                   onBlur={() => onHoverKey(null)}
                 >
-                  <title>{`${slice.label}${slice.otherCount > 0 ? ` (${slice.otherCount})` : ""} · ${(slice.share * 100).toFixed(1)}%`}</title>
+                  <title>{`${displayLabel}${slice.otherCount > 0 ? ` (${slice.otherCount})` : ""} · ${(slice.share * 100).toFixed(1)}%`}</title>
                 </circle>
               );
               offset += length;
@@ -107,14 +116,14 @@ export function BreakdownDonut({
           ) : (
             <>
               <span className="text-xl font-semibold leading-7 tabular-nums">{formatValue(donut.total)}</span>
-              <span className="mt-0.5 text-[11px] text-muted-foreground">{rows.length} {groupLabel}</span>
+              <span className="mt-0.5 text-[11px] text-muted-foreground">{t("donutCountGroup", { count: rows.length, group: groupLabel })}</span>
             </>
           )}
         </div>
       </div>
       {mode === "cost" && donut.unpricedCount > 0 && (
         <div className="mt-2 max-w-[210px] text-center text-[11px] leading-4 text-muted-foreground">
-          {donut.unpricedCount} {groupLabel} include unpriced usage; shares reflect known cost only
+          {t("donutUnpricedNote", { count: donut.unpricedCount, group: groupLabel })}
         </div>
       )}
     </div>

@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { usageI18n } from "@/lib/i18n";
 import type { ChartSeries, ChartMetric } from "../lib/usage-chart";
 import { usageSeriesColor } from "./usage-chart-colors";
 import {
@@ -21,6 +22,7 @@ export function AgentModelTooltip({
   formatValue: (value: number) => string;
   children: ReactElement;
 }) {
+  const t = usageI18n.useT();
   if (!series.models.length) return children;
   const models = series.models
     .map((model) => ({
@@ -35,10 +37,13 @@ export function AgentModelTooltip({
         <TooltipTrigger asChild>{children}</TooltipTrigger>
         <TooltipContent className="max-h-64 overflow-y-auto">
           <div className="font-medium text-foreground">
-            {series.name} · Models
+            {t("seriesModelsHeading", { name: series.name })}
           </div>
           <div className="mb-2 text-muted-foreground">
-            Last {periodDays} days · {metric === "cost" ? "Cost" : "Tokens"}
+            {t("lastNDaysMetric", {
+              days: periodDays,
+              metric: metric === "cost" ? t("cost") : t("tokens"),
+            })}
           </div>
           {models.map((model) => (
             <div
@@ -54,7 +59,7 @@ export function AgentModelTooltip({
               </span>
               <span className="shrink-0 tabular-nums">
                 {formatValue(model.value)}
-                {model.unknownDays.some(Boolean) ? " + unpriced" : ""}
+                {model.unknownDays.some(Boolean) ? t("plusUnpriced") : ""}
               </span>
             </div>
           ))}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -45,6 +45,7 @@ try {
   }, null, 2) + "\n");
   for (const file of ["LICENSE", "README.md"]) cpSync(file, join(root, file));
   cpSync("docs", join(root, "docs"), { recursive: true });
+  if (existsSync("locales")) cpSync("locales", join(root, "locales"), { recursive: true });
   mkdirSync(join(root, "scripts"));
   cpSync("scripts/cursor-usage-hook.mjs", join(root, "scripts/cursor-usage-hook.mjs"));
   const archive = `bb-plugin-usage-${tag}-portable.tar.gz`;
