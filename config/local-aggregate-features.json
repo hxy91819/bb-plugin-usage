@@ -350,6 +350,14 @@
           "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/107"
         }
       ]
+    },
+    {
+      "branch": "feature/i18n",
+      "lastPackaged": {
+        "sourceCommit": "585a0cdbcb4b5d25e4a8f99bb0d926dd11adfe3d",
+        "aggregateCommit": "d3f207e6c4d53fa9860b0108d0db9d10d2da813f"
+      },
+      "upstreamIssues": []
     }
   ]
 }
