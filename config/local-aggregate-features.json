@@ -358,6 +358,14 @@
         "aggregateCommit": "d3f207e6c4d53fa9860b0108d0db9d10d2da813f"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "feature/bb-provider-icons",
+      "lastPackaged": {
+        "sourceCommit": "1414d3ef30c361bee223c14ed85a29c0c445a196",
+        "aggregateCommit": "5819de31638b417e8abcf5e2c408857069b09d32"
+      },
+      "upstreamIssues": []
     }
   ]
 }
