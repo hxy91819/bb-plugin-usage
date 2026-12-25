@@ -1,0 +1,181 @@
+{
+  "version": 2,
+  "aggregate": {
+    "branch": "local/aggregate",
+    "upstreamRef": "upstream/main",
+    "lastIntegratedUpstreamCommit": "c4905a4c6466283113c39b56930a5212a0b75e1d",
+    "stableTagPattern": null
+  },
+  "features": [
+    {
+      "branch": "fix/vitest-worktree-exclude",
+      "lastPackaged": {
+        "sourceCommit": "680ea784518529968da0881719bf945b01682617",
+        "aggregateCommit": "296aa22"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/local-currency-offline-test",
+      "lastPackaged": {
+        "sourceCommit": "922e0ecc33704b8afba307592f8ddfc1a13968c6",
+        "aggregateCommit": "f8b9433"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/dsh-v4-sessions",
+      "lastPackaged": {
+        "sourceCommit": "f2a39592147733597ce29b16b09f2fe9b5458647",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/antigravity-usage",
+      "lastPackaged": {
+        "sourceCommit": "40e399baa2e914298329d4afb26f497b4d159b8e",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/pi-provider-bridge-sessions",
+      "lastPackaged": {
+        "sourceCommit": "220ed541e324e12a0f0fcdea76c597870070102f",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/codex-routing-model-prefix",
+      "lastPackaged": {
+        "sourceCommit": "b99dc0583d61441c0b4e2f35ce5904526fd1f155",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/additional-agent-usage",
+      "lastPackaged": {
+        "sourceCommit": "4a7fc7257e194b4e84cce13994b425ab1260722a",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 69,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/69"
+        },
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 75,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/75"
+        }
+      ]
+    },
+    {
+      "branch": "fix/cursor-sdk-token-accounting",
+      "lastPackaged": {
+        "sourceCommit": "f3f3718a050303df0674c66525c3bc3626842e29",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 86,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/86"
+        }
+      ]
+    },
+    {
+      "branch": "feature/amp-provider-usage",
+      "lastPackaged": {
+        "sourceCommit": "f4a047fb6b2d4d4eda5ec494267db2667efb6c04",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 74,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/74"
+        },
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 80,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/80"
+        }
+      ]
+    },
+    {
+      "branch": "fix/amp-initial-machine-latest",
+      "lastPackaged": {
+        "sourceCommit": "d00dda353d8672c0fb2cb0a6c987d4fa0eb2aff8",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 87,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87"
+        }
+      ]
+    },
+    {
+      "branch": "feature/usage-area-chart",
+      "lastPackaged": {
+        "sourceCommit": "d7a6f20a3505101c226fc531cafebfdfe9467fca",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-area-smoothing",
+      "lastPackaged": {
+        "sourceCommit": "a4fa948c9b4b9d754a67b9c615d90067e89ad395",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-agent-model-details",
+      "lastPackaged": {
+        "sourceCommit": "23dd19aee9349e25b81e244c54c9e4664f81d991",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-date-axis",
+      "lastPackaged": {
+        "sourceCommit": "5843498cc439057ee8e00be9fe7a801c6e427998",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/usage-trends",
+      "lastPackaged": {
+        "sourceCommit": "42655b9f17cd8d58015883fcbb3a6cdba25f630b",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/bb-provider-icons",
+      "lastPackaged": {
+        "sourceCommit": "1414d3ef30c361bee223c14ed85a29c0c445a196",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/i18n",
+      "lastPackaged": {
+        "sourceCommit": "585a0cdbcb4b5d25e4a8f99bb0d926dd11adfe3d",
+        "aggregateCommit": "c8bfe11"
+      },
+      "upstreamIssues": []
+    }
+  ]
+}
