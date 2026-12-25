@@ -101,7 +101,8 @@
           "number": 76,
           "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/76"
         }
-      ]
+      ],
+      "note": "Removed by refactor/remove-breakdown-donut; breakdown table renders full width without the donut chart."
     },
     {
       "branch": "feature/amp-provider-usage",
@@ -364,6 +365,14 @@
       "lastPackaged": {
         "sourceCommit": "1414d3ef30c361bee223c14ed85a29c0c445a196",
         "aggregateCommit": "5819de31638b417e8abcf5e2c408857069b09d32"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "refactor/remove-breakdown-donut",
+      "lastPackaged": {
+        "sourceCommit": "2a569a176ff6d6ee2a733db787b2db6692b0065b",
+        "aggregateCommit": "d2f10222373f7819c35f91f3aa825267c88bce30"
       },
       "upstreamIssues": []
     }
