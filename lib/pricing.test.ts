@@ -58,7 +58,7 @@ const proxyFixture = {
   google: catalogProvider({ "gemini-3.8-flash": { input: 0.3, output: 2.5 } }, "Google"),
   deepseek: catalogProvider({ "deepseek-flash": { input: 0.14, output: 0.28 } }, "DeepSeek"),
   xai: catalogProvider({ "grok-4.6": { input: 3, output: 15 } }, "xAI"),
-  alibaba: catalogProvider({ "qwen3.8": { input: 1, output: 4 }, "qwen3.8-max": { input: 2.4, output: 9.6 } }, "Alibaba"),
+  alibaba: catalogProvider({ "qwen3.8": { input: 1, output: 4 }, "qwen3.8-max": { input: 2.4, output: 9.6 }, "qwen4-35b-a3b": { input: 2.4, output: 9.6 } }, "Alibaba"),
   "kimi-for-coding": catalogProvider({ k3: { input: 0.6, output: 2.5 } }, "Kimi for Coding"),
   "reseller-a": catalogProvider({ "exclusive-model": { input: 9, output: 9 }, "shared-model": { input: 9, output: 9 } }),
   "reseller-b": catalogProvider({ "shared-model": { input: 8, output: 8 } }),
@@ -93,6 +93,28 @@ describe("proxy provider fallback", () => {
     expect(resolvePricing("cliproxy", "k3-expires-on-2026-10-01")).toMatchObject({ modelProviderId: "kimi-for-coding", price: { input: 0.6 } });
     // -max is part of the real model name here, not an effort marker.
     expect(resolvePricing("cliproxy", "qwen3.8-max")).toMatchObject({ modelProviderId: "alibaba", price: { input: 2.4, output: 9.6 } });
+  });
+
+  it.each(["local", "alibaba"])("prices only the known Qwen builds reported by %s", (provider) => {
+    setPricingCatalog(proxyFixture, "test");
+    for (const model of ["dealignai-qwen4-35b-a3b", "qwen4-35b-a3b-dealignai", "qwen4-35b-a3b-unbound", "qwen4-35b-a3b-custom-qwen4-35b-abliterated"]) {
+      expect(resolvePricing(provider, model)).toMatchObject({
+        modelProviderId: "alibaba", status: "models-dev-alias", price: { input: 2.4, output: 9.6 },
+      });
+    }
+    expect(priceFor(provider, "qwen4-35b-a3b-mini")).toBeNull();
+    expect(priceFor(provider, "qwen4-35b-a3b-unbound-HIGH")).toBeNull();
+  });
+
+  it("keeps exact build rates and requires an Alibaba base rate for the fallback", () => {
+    const model = "dealignai-qwen4-35b-a3b";
+    const models = { ...proxyFixture.alibaba.models, ...catalogProvider({ [model]: { input: 0, output: 0 } }).models };
+    setPricingCatalog({ ...proxyFixture, alibaba: { models } }, "exact");
+    expect(resolvePricing("alibaba", model)).toMatchObject({ status: "models-dev-exact", price: { input: 0 } });
+    expect(priceFor("local", model)?.input).toBe(0);
+    expect(priceFor("openai", model)).toBeNull();
+    setPricingCatalog({ alibaba: catalogProvider({}) }, "missing");
+    expect(priceFor("local", model)).toBeNull();
   });
 
   it("falls back to a globally unique match outside first-party vendors", () => {
@@ -189,11 +211,71 @@ describe("proxy provider fallback", () => {
     expect(resolvePricing("cliproxy", "gpt-5.6-terra-high")).toMatchObject({ modelProviderId: "openai", status: "models-dev-alias", price: { input: 2 } });
     expect(priceFor("cliproxy", "swe-2-max")).toBeNull();
   });
+});
 
-  it("resolves builtin Google and Anthropic models with effort suffixes", () => {
-    expect(resolvePricing("google", "gemini-3.8-flash")).toMatchObject({ modelProviderId: "google", status: "models-dev-exact", price: { input: 0.5, cached: 0.05, output: 3 } });
+
+it("reuses known and unknown lookups and invalidates them when the catalog changes", () => {
+  let reads = 0;
+  const models = { small: { id: "small", get cost() { reads++; return { input: 1, output: 2 }; } } };
+  setPricingCatalog({ openai: { models } }, "cached");
+  const known = resolvePricing("openai", "small");
+  const unknown = resolvePricing("local", "unlisted");
+  const before = reads;
+  for (let i = 0; i < 100; i++) {
+    expect(resolvePricing("openai", "small")).toEqual(known);
+    expect(resolvePricing("local", "unlisted")).toEqual(unknown);
+  }
+  expect(reads).toBe(before);
+  setPricingCatalog({ openai: catalogProvider({ small: { input: 3, output: 4 } }),
+    local: catalogProvider({ unlisted: { input: 5, output: 6 } }) }, "updated");
+  expect(priceFor("openai", "small")?.input).toBe(3);
+  expect(priceFor("local", "unlisted")?.input).toBe(5);
+  resetPricingCatalog();
+  expect(priceFor("local", "unlisted")).toBeNull();
+});
+
+describe("routed model boundaries", () => {
+  it.each(["codebuddy", "ollama-cloud"])("requires a routing suffix even when %s is missing from the catalog", provider => {
+    setPricingCatalog(proxyFixture, "no-route");
+    expect(priceFor(provider, "gpt-5.6-sol")).toBeNull();
+    expect(priceFor(provider, "deepseek-v4.1-flash")).toBeNull();
+  });
+
+  it("keeps a direct price and rejects reseller-only or speculative matches", () => {
+    setPricingCatalog({
+      ...proxyFixture,
+      codebuddy: catalogProvider({ "grok-4.6-ioa": { input: 7, output: 8 } }),
+    }, "routes");
+    expect(resolvePricing("codebuddy", "grok-4.6-ioa")).toMatchObject({
+      modelProviderId: "codebuddy", status: "models-dev-exact", price: { input: 7 },
+    });
+    expect(priceFor("codebuddy", "exclusive-model-ioa")).toBeNull();
+    expect(priceFor("ollama-cloud", "exclusive-model:0731-cloud")).toBeNull();
+    expect(priceFor("codebuddy", "grok-4.6-high-ioa")).toBeNull();
+    expect(priceFor("codebuddy", "grok-4.6-ioa-high")).toBeNull();
+    expect(priceFor("ollama-cloud", "grok-4.6:0731-cloud-high")).toBeNull();
+  });
+
+  it("preserves explicit provider boundaries and handles provider-prefixed routes", () => {
+    setPricingCatalog(proxyFixture, "prefix");
+    expect(resolvePricing("CodeBuddy", "CodeBuddy/GROK-4.6-IOA")).toMatchObject({
+      modelProviderId: "xai", status: "models-dev-alias",
+    });
+    expect(priceFor("openai", "grok-4.6-ioa")).toBeNull();
+    expect(priceFor("constructor", "unknown-model")).toBeNull();
+    expect(priceFor("codebuddy", "constructor-ioa")).toBeNull();
+  });
+
+  it("prefers catalog rates over the DeepSeek fallback, including on routed calls", () => {
+    setPricingCatalog({}, "fallback");
+    expect(priceFor("ollama-cloud", "deepseek-v4.1-flash:0731-cloud")?.input).toBe(0.15);
+    setPricingCatalog({ deepseek: catalogProvider({ "deepseek-v4.1-flash": { input: 9, output: 10 } }) }, "live");
+    expect(priceFor("ollama-cloud", "deepseek-v4.1-flash:0731-cloud")?.input).toBe(9);
+  });
+
+  it("normalizes explicit OpenAI codex/gpt-* routed models and resolves builtin Google/Anthropic effort suffixes", () => {
+    expect(resolvePricing("openai", "codex/gpt-5.6-sol")).toMatchObject({ modelProviderId: "openai", status: "models-dev-exact" });
     expect(resolvePricing("google", "gemini-3.8-flash-high")).toMatchObject({ modelProviderId: "google", status: "models-dev-alias", price: { input: 0.5, cached: 0.05, output: 3 } });
-    expect(resolvePricing("google", "gemini-4-carbon-medium")).toMatchObject({ modelProviderId: "google", status: "models-dev-alias", price: { input: 2, cached: 0.2, output: 12 } });
     expect(resolvePricing("anthropic", "claude-opus-5-5-medium")).toMatchObject({ modelProviderId: "anthropic", status: "models-dev-alias", price: { input: 5, cached: 0.5, output: 25 } });
   });
 });

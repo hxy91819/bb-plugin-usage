@@ -1,25 +1,27 @@
 import { grokLimitsMigration, syncGrokLimits, loadStoredGrokLimits } from "./server";
 import Database from "better-sqlite3";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BbPluginApi } from "@bb/plugin-sdk";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { z } from "zod";
 
-vi.mock("@bb/plugin-sdk", () => ({
+vi.mock("@get-bb/plugin-sdk", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@get-bb/plugin-sdk")>(),
   defineRpcContract: <T>(contract: T) => contract,
 }));
 
 import plugin, {
-  rpcContract, dashboardRecordsSql, devinCommand, extractOpenCodeJson, jsonAgentRoots, loadProviderLimits, loadCodexResetCredits, loadStoredOpenCodeGoLimits,
-  kilocodeCommand, openCodeCommand, openCodeSql, openCodeV2Sql, repairCursorSdkBuckets, runHostCommand, syncDevin, syncKilocode, syncOpenCode, syncOpenCodeGo,
+  codexAccountHomes, rpcContract, dashboardRecordsSql, devinCommand, extractOpenCodeJson, jsonAgentRoots, loadProviderLimits, loadCodexResetCredits, loadStoredOpenCodeGoLimits,
+  kilocodeCommand, openCodeCommand, openCodeSql, openCodeV2Sql, runHostCommand, syncDevin, syncKilocode, syncOpenCode, syncOpenCodeGo,
 } from "./server";
-import { codexHomeTag, parseHostUsageAggregates } from "./collectors";
+import { codexHomeTag } from "./collectors";
 import { resetPricingCatalog, setPricingCatalog } from "./lib/pricing";
+import { setAgentTracked, type BuiltinAgentId } from "./lib/agent-templates";
 import { getEmptyUsageView, getSourceIssueMessage } from "./lib/usage-view-state";
 import { groupProviderLimits, type ProviderLimitSource } from "./lib/provider-limits";
 import { providerResetAction } from "./lib/provider-resets";
@@ -36,21 +38,10 @@ function localDay(ts: number): string {
 const SCAN_BEGIN = "__BB_USAGE_SCAN_BEGIN__";
 const SCAN_END = "__BB_USAGE_SCAN_END__";
 
-function fakeHostScanOutput(agentId: string, rows: Array<Record<string, unknown>>) {
-  const scan = { agentId, fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0, error: null, rows };
+function fakeHostScanOutput(agentId: string, rows: Array<Record<string, unknown>>, fileCount = 1) {
+  const scan = { agentId, fileCount, changedFileCount: 1, reusedFileCount: 0, failureCount: 0, error: null, rows };
   const encoded = gzipSync(Buffer.from(JSON.stringify(scan))).toString("base64");
-  return `${SCAN_BEGIN}\n${encoded}\n${SCAN_END}\n__BB_HOST_COMMAND_DONE__:0\n`;
-}
-
-function fakeAmpScanOutput(rows: Array<Record<string, unknown>>) {
-  const threadId = "T-01a0aa94-f1e7-7610-a400-f8054fe02ad5";
-  const scan = {
-    agentId: "amp", threadCount: 1, changedThreadCount: 1, reusedThreadCount: 0,
-    failureCount: 0, error: null, localInstallationId: "test-installation",
-    threads: [{ threadId, updated: "2026-09-16T12:00:00Z", initialInstallationId: "test-installation", rows: rows.map((row) => ({ threadId, ...row })) }],
-  };
-  const encoded = gzipSync(Buffer.from(JSON.stringify(scan))).toString("base64");
-  return `__BB_AMP_USAGE_SCAN_BEGIN__\n${encoded}\n__BB_AMP_USAGE_SCAN_END__\n__BB_HOST_COMMAND_DONE__:0\n`;
+  return `${SCAN_BEGIN}\n${encoded}\n${SCAN_END}\n`;
 }
 
 // The command is a shell wrapper around `node -e eval(gunzip(base64(...)))`
@@ -76,35 +67,15 @@ function agentIdFromCommand(command: string): string | null {
   return input.agentId ?? null;
 }
 
-function isAmpCommand(command: string) {
-  const outer = command.match(/Buffer\.from\("([A-Za-z0-9+/=]+)"/);
-  if (!outer) return false;
-  return gunzipSync(Buffer.from(outer[1]!, "base64")).toString("utf8").includes("__BB_AMP_USAGE_SCAN_BEGIN__");
-}
-
-function hostFileWriteMock(stagedFiles: Map<string, string>) {
-  return vi.fn(async (args: { path: string; content: string; expectedSha256?: string | null }) => {
-    const currentContent = stagedFiles.get(args.path);
-    const currentSha256 = currentContent === undefined
-      ? null
-      : createHash("sha256").update(currentContent).digest("hex");
-    if (args.expectedSha256 !== undefined && args.expectedSha256 !== currentSha256) {
-      return { outcome: "conflict" as const, currentSha256 };
-    }
-    stagedFiles.set(args.path, args.content);
-    return {
-      outcome: "written" as const,
-      sha256: createHash("sha256").update(args.content).digest("hex"),
-      sizeBytes: args.content.length,
-    };
+// Collectors reach each machine through the plugin's host worker. This stands
+// in for it and answers every `run` call with the output `respond` returns.
+function hostWorker(respond: (command: string) => string) {
+  const commands: string[] = [];
+  const call = vi.fn(async (_method: string, input: { command: string }) => {
+    commands.push(input.command);
+    return { status: "exited" as const, exitCode: 0, output: respond(input.command) };
   });
-}
-
-// Oversized commands reach the terminal as `sh '<staged path>'`; resolve that
-// back to the staged file contents before decoding which agent it belongs to.
-function commandTextFor(command: string, stagedFiles: Map<string, string>) {
-  const stagedPath = command.match(/sh '([^']+\.sh)'/)?.[1];
-  return (stagedPath ? stagedFiles.get(stagedPath) : undefined) ?? command;
+  return { experimental_client: vi.fn(() => ({ call })), commands, call };
 }
 
 describe("JSON agent roots", () => {
@@ -113,6 +84,15 @@ describe("JSON agent roots", () => {
       "/home/user/.copilot/session-state",
     ]);
   });
+  it("extracts profile labels without exposing Windows or POSIX paths", () => {
+    expect(codexAccountHomes(String.raw`C:\Users\private\work; /tmp/dir=a; other=~/extra; relative; a/b=relative`, "/home/user"))
+      .toEqual([
+        { account: "work", home: String.raw`C:\Users\private\work` },
+        { account: "dir=a", home: "/tmp/dir=a" },
+        { account: "other", home: "/home/user/extra" },
+      ]);
+  });
+
   it("includes active and archived Codex sessions", () => {
     expect(jsonAgentRoots("/home/user", "codex", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.codex/sessions",
@@ -131,20 +111,8 @@ describe("JSON agent roots", () => {
     ]);
   });
 
-  it("resolves extra roots on each enrolled host while retaining defaults", () => {
-    const settings = { piSessionRoots: "", primeSessionRoots: "", codexProfileHomes: "",
-      extraUsageRoots: '{"codebuddy":["~/custom buddy/projects","/shared/logs","~/custom buddy/projects"],"cursor":["~/cursor-work/usage.jsonl"]}' };
-    expect(jsonAgentRoots("/home/alice", "codebuddy", settings)).toEqual([
-      "/home/alice/.codebuddy/projects", "/home/alice/custom buddy/projects", "/shared/logs",
-    ]);
-    expect(jsonAgentRoots("/home/bob", "cursor", settings)).toEqual([
-      "/home/bob/.cursor/usage.jsonl", "/home/bob/cursor-work/usage.jsonl",
-    ]);
-    expect(() => jsonAgentRoots("/home/u", "codebuddy", { ...settings, extraUsageRoots: '{"codebuddy":["relative"]}' })).toThrow(/absolute paths/);
-    expect(() => jsonAgentRoots("/home/u", "codebuddy", { ...settings, extraUsageRoots: '[]' })).toThrow(/JSON object/);
-  });
-  it("points Antigravity at the provider bridge's own usage log", () => {
-    expect(jsonAgentRoots("/home/user", "antigravity", { piSessionRoots: "", primeSessionRoots: "", codexProfileHomes: "" })).toEqual([
+  it("points Antigravity at its brain transcripts and the provider bridge's usage log", () => {
+    expect(jsonAgentRoots("/home/user", "antigravity", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.gemini/antigravity-cli/brain",
       "/home/user/.gemini/antigravity/brain",
       "/home/user/.antigravity-acp/usage.jsonl",
@@ -158,7 +126,7 @@ describe("JSON agent roots", () => {
   });
 
   it("includes Prime root and recursive-agent sessions", () => {
-    expect(jsonAgentRoots("/home/user", "prime", { piSessionRoots: "", primeSessionRoots: "", codexProfileHomes: "" })).toEqual([
+    expect(jsonAgentRoots("/home/user", "prime", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.prime/agent/sessions",
       "/home/user/.prime/agent/session-artifacts",
     ]);
@@ -168,7 +136,6 @@ describe("JSON agent roots", () => {
     expect(jsonAgentRoots("/home/user", "prime", {
       piSessionRoots: "",
       primeSessionRoots: "~/prime-sessions; /var/lib/prime/sessions/",
-      codexProfileHomes: "",
     })).toEqual([
       "/home/user/.prime/agent/sessions",
       "/home/user/.prime/agent/session-artifacts",
@@ -180,7 +147,7 @@ describe("JSON agent roots", () => {
   });
 
   it("includes the bb pi provider bridge session directory by default", () => {
-    expect(jsonAgentRoots("/home/user", "pi", { piSessionRoots: "", primeSessionRoots: "", codexProfileHomes: "" })).toEqual([
+    expect(jsonAgentRoots("/home/user", "pi", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.pi/agent/sessions",
       "/home/user/.bb/plugins/provider-pi/bridge-data/sessions",
       "/home/user/.bb/pi-bridge-sessions",
@@ -191,7 +158,6 @@ describe("JSON agent roots", () => {
     expect(jsonAgentRoots("/home/user", "pi", {
       piSessionRoots: "~/.prime/agent; ~/.prime/agent/sessions; ~/.prime/agent/session-artifacts; /data/pi; /data/prime/sessions",
       primeSessionRoots: "/data/prime/sessions",
-      codexProfileHomes: "",
     })).toEqual([
       "/home/user/.pi/agent/sessions",
       "/home/user/.bb/plugins/provider-pi/bridge-data/sessions",
@@ -214,15 +180,17 @@ describe("Freebuff retirement upgrade", () => {
     let historyBefore: unknown;
     let activeStatesBefore: unknown;
     const history = () => ({
-      events: db.prepare("SELECT * FROM usage_events ORDER BY event_key").all(),
+      events: (db.prepare("SELECT * FROM usage_events ORDER BY event_key").all() as Array<Record<string, unknown>>)
+        .map(({ reported_provider_id: _, ...event }) => event),
       // Later migrations may add empty columns; compare the recorded values.
       sources: (db.prepare("SELECT * FROM usage_sources ORDER BY source_id").all() as Array<Record<string, unknown>>)
-        .map(({ scan_revision: _, attribution: _attribution, ...source }) => source),
+        .map(({ scan_revision: _, attribution: __, ...source }) => source),
       mappings: db.prepare("SELECT * FROM usage_event_sources ORDER BY event_key, source_id").all(),
     });
     const activeStates = () => db.prepare("SELECT * FROM usage_sync_state WHERE provider_id <> 'freebuff' ORDER BY machine_id, provider_id").all();
     const bb = {
       settings: { define: vi.fn() },
+      cli: { register: vi.fn() },
       storage: {
         database: () => db,
         migrate: (_db: unknown, statements: string[]) => {
@@ -255,7 +223,7 @@ describe("Freebuff retirement upgrade", () => {
               db.prepare("INSERT INTO usage_event_sources VALUES ('legacy-freebuff', 'legacy-source')").run();
             }
             historyBefore = history();
-            activeStatesBefore = activeStates();
+            activeStatesBefore = activeStates().map(row => ({ ...row as object, missing_scans: 0 }));
           }
           for (const statement of statements.slice(appliedMigrations)) db.exec(statement);
           appliedMigrations = statements.length;
@@ -271,7 +239,8 @@ describe("Freebuff retirement upgrade", () => {
       for (let startup = 0; startup < 2; startup++) {
         await plugin(bb);
         const dashboard = await handlers!.dashboard();
-        expect(dashboard.sources.map((source) => source.agentId)).toEqual(["codex-work", "kilocode"]);
+        // Kilo Code is off by default and has no history, so its old state is hidden.
+        expect(dashboard.sources.map((source) => source.agentId)).toEqual(["codex-work"]);
         expect(activeStates()).toEqual(activeStatesBefore);
         expect(history()).toEqual(historyBefore);
         expect(getSourceIssueMessage(dashboard.machines, dashboard.sources)).toBeNull();
@@ -281,12 +250,156 @@ describe("Freebuff retirement upgrade", () => {
         expect(dashboard.records).toHaveLength(withHistory ? 1 : 0);
         if (withHistory) {
           expect(dashboard.records[0]).toMatchObject({ agentId: "freebuff", costUsd: 0.0042, processedTokens: 1950 });
-          expect(dashboard.agents).toContainEqual({ id: "freebuff", name: "Freebuff" });
+          expect(dashboard.agents).toContainEqual({ id: "freebuff", name: "Freebuff", status: "stopped" });
         }
       }
     } finally {
       db.close();
     }
+  });
+});
+
+describe("tracked agents", () => {
+  function boot(seed?: (db: Database) => void) {
+    const db = new Database(":memory:");
+    let handlers: {
+      sync: () => unknown;
+      dashboard: () => Promise<{ sync: { running: boolean } }>;
+      discoverAgents: () => Promise<string[]>;
+      syncAgent: (input: { id: string }) => unknown;
+      agents: (input?: { start: string; end: string }) => Promise<{ agents: Array<{ id: string; enabled: boolean; tokens30d: number; status: string; lastUsedDay: string | null; missingOn: unknown[] }> }>;
+      setAgentTracked: (input: { id: string; enabled: boolean }) => unknown;
+    } | undefined;
+    // No logs anywhere: every scan reports zero files.
+    const worker = hostWorker((command) => fakeHostScanOutput(agentIdFromCommand(command) ?? "unknown", [], 0));
+    const bb = {
+      settings: { define: vi.fn(() => ({ get: async () => ({ piSessionRoots: "", primeSessionRoots: "" }) })) },
+      cli: { register: vi.fn() },
+      storage: {
+        database: vi.fn(() => db),
+        migrate: vi.fn((_db: unknown, statements: string[]) => {
+          // Seed history the way an older release left it, before the tracking table exists.
+          const tracking = statements.findIndex(statement => statement.includes("CREATE TABLE tracked_agents"));
+          for (const statement of statements.slice(0, tracking)) db.exec(statement);
+          seed?.(db);
+          for (const statement of statements.slice(tracking)) db.exec(statement);
+        }),
+      },
+      rpc: { register: vi.fn((_contract: unknown, registered: unknown) => { handlers = registered as typeof handlers; }) },
+      sdk: {
+        hosts: {
+          list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
+          directory: vi.fn(async () => ({ directory: "/home/user" })),
+        },
+      },
+      hosts: worker,
+      realtime: { publish: vi.fn() },
+      background: { service: vi.fn() },
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+    } as unknown as BbPluginApi;
+    return { db, bb, worker, handlers: () => handlers! };
+  }
+  const scanned = (worker: ReturnType<typeof hostWorker>) =>
+    [...new Set(worker.commands.map(agentIdFromCommand).filter(Boolean))].sort();
+
+  it("tracks only the primary agents on a fresh install", async () => {
+    const { db, bb, worker, handlers } = boot();
+    try {
+      await plugin(bb);
+      expect((await handlers().agents()).agents.filter(agent => agent.enabled).map(agent => agent.id))
+        .toEqual(["codex", "claude", "opencode", "pi", "antigravity", "grok", "cursor"]);
+      handlers().sync();
+      await vi.waitFor(async () => expect((await handlers().dashboard()).sync.running).toBe(false));
+      // OpenCode is read through its own command; Cursor scans its optional ledger too.
+      expect(scanned(worker)).toEqual(["antigravity", "claude", "codex", "cursor", "grok", "pi"]);
+      // Every scan came back empty: no logs on this machine, which differs from logs without usage.
+      const agents = (await handlers().agents()).agents;
+      expect(agents.find(agent => agent.id === "antigravity")).toMatchObject({ status: "not-found", missingOn: [{ id: "host-1", name: "Machine" }] });
+      expect(agents.find(agent => agent.id === "cursor")?.status).toBe("limits");
+      expect(agents.find(agent => agent.id === "antigravity")).toMatchObject({ suggestStop: false });
+      for (let i = 0; i < 2; i++) {
+        handlers().sync();
+        await vi.waitFor(async () => expect((await handlers().dashboard()).sync.running).toBe(false));
+      }
+      expect((await handlers().agents()).agents.find(agent => agent.id === "antigravity"))
+        .toMatchObject({ enabled: true, suggestStop: true });
+    } finally { db.close(); }
+  });
+
+  it("keeps tracking agents that already have history after an upgrade", async () => {
+    const { db, bb, handlers } = boot((db) => {
+      const insert = db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
+        cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens, uncached_input_tokens, output_tokens)
+        VALUES (?, '2026-01-01T00:00:00Z', '2026-01-01', ?, ?, 'm', 0, 0, 1, 0, 0, 1, 0)`);
+      insert.run("a", "kilocode", "Kilo Code");
+      insert.run("b", "codex-work", "Codex (work)");
+      insert.run("c", "custom-goose", "Goose");
+    });
+    try {
+      await plugin(bb);
+      const { agents } = await handlers().agents();
+      expect(agents.filter(agent => agent.enabled).map(agent => agent.id))
+        .toEqual(["codex", "claude", "opencode", "pi", "antigravity", "grok", "cursor", "kilocode"]);
+      expect(agents.find(agent => agent.id === "codex")).toMatchObject({ tokens30d: 0, status: "idle", lastUsedDay: "2026-01-01" });
+    } finally { db.close(); }
+  });
+
+  it("uses both boundaries of the viewer’s 30-day window, including Codex profiles", async () => {
+    const { db, bb, handlers } = boot();
+    try {
+      await plugin(bb);
+      const insert = db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
+        cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens, uncached_input_tokens, output_tokens)
+        VALUES (?, ?, ?, 'codex-work', 'Codex', 'm', 0, 0, ?, 0, 0, ?, 0)`);
+      for (const [day, tokens] of [["2026-11-12", 100], ["2026-11-13", 20], ["2026-12-12", 5], ["2026-12-13", 1000]]) {
+        insert.run(day, day, day, tokens, tokens);
+      }
+      const { agents } = await handlers().agents({ start: "2026-11-13", end: "2026-12-12" });
+      expect(agents.find(agent => agent.id === "codex")).toMatchObject({ tokens30d: 25, lastUsedDay: "2026-12-12" });
+    } finally { db.close(); }
+  });
+
+  it("excludes stopped agents from detection and never turns suggestions on", async () => {
+    const { db, bb, worker, handlers } = boot();
+    try {
+      await plugin(bb);
+      await handlers().setAgentTracked({ id: "fx", enabled: false });
+      worker.call.mockResolvedValueOnce(["fx", "copilot"] as never);
+      expect(await handlers().discoverAgents()).toEqual(["copilot"]);
+      expect(worker.call.mock.calls[0][1]).not.toContain("fx");
+      expect((await handlers().agents()).agents.find(agent => agent.id === "copilot")?.enabled).toBe(false);
+    } finally { db.close(); }
+  });
+
+  it("coalesces targeted scans without marking the full dashboard synced", async () => {
+    const { db, bb, worker, handlers } = boot();
+    try {
+      await plugin(bb);
+      handlers().syncAgent({ id: "pi" });
+      handlers().syncAgent({ id: "pi" });
+      await vi.waitFor(() => expect(worker.commands).toHaveLength(1));
+      expect(scanned(worker)).toEqual(["pi"]);
+      expect(await handlers().dashboard()).toMatchObject({ lastSyncedAt: null });
+      expect(() => handlers().syncAgent({ id: "copilot" })).toThrow();
+    } finally { db.close(); }
+  });
+
+  it("scans an agent once it is added and stops when it is removed", async () => {
+    const { db, bb, worker, handlers } = boot();
+    try {
+      await plugin(bb);
+      handlers().setAgentTracked({ id: "copilot", enabled: true });
+      handlers().setAgentTracked({ id: "codex", enabled: false });
+      await vi.waitFor(() => expect(scanned(worker)).toContain("copilot"));
+      await vi.waitFor(async () => expect((await handlers().dashboard()).sync.running).toBe(false));
+      expect(scanned(worker)).toEqual(["copilot"]);
+      await handlers().setAgentTracked({ id: "copilot", enabled: false });
+      worker.commands.length = 0;
+      handlers().sync();
+      await vi.waitFor(async () => expect((await handlers().dashboard()).sync.running).toBe(false));
+      expect(scanned(worker)).toEqual(["antigravity", "claude", "cursor", "grok", "pi"]);
+      await expect(Promise.resolve().then(() => handlers().setAgentTracked({ id: "goose", enabled: true }))).rejects.toThrow(/Unknown agent/);
+    } finally { db.close(); }
   });
 });
 
@@ -297,6 +410,7 @@ describe("sync RPC", () => {
     const db = { prepare: vi.fn(() => ({ get: vi.fn() })) };
     const bb = {
       settings: { define: vi.fn() },
+      cli: { register: vi.fn() },
       storage: { database: vi.fn(() => db), migrate: vi.fn() },
       rpc: {
         register: vi.fn((_contract: unknown, registered: unknown) => {
@@ -312,20 +426,24 @@ describe("sync RPC", () => {
     await plugin(bb);
 
     expect(handlers?.sync()).toEqual({ ok: true });
-    expect(bb.sdk.hosts.list).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(bb.sdk.hosts.list).toHaveBeenCalledOnce());
   });
 
-  it.each(["amp", "antigravity", "codebuddy", "copilot", "cursor", "kilocode"])("dispatches %s through syncAll and stores its usage", async (targetAgent) => {
-    // Drive the real plugin factory through its public sync RPC so registering
-    // a collector without wiring it into syncAll cannot pass on parser tests
-    // alone. Antigravity previously exposed exactly that production gap.
+  it.each(["antigravity", "copilot", "kilocode"])("dispatches %s through syncAll and stores its usage", async (targetAgent) => {
+    // Regression test for the exact gap flagged in review on
+    // https://github.com/MayankBansal12/bb-plugin-usage/pull/21: AGENTS and
+    // jsonAgentRoots knew about "antigravity", but syncAll()'s Promise.all
+    // never called syncJsonAgent(..., "antigravity", ...), so no scan ever
+    // ran for it in production even though the unit tests (which call
+    // scan()/parseHostUsageAggregates directly) all passed. This drives the
+    // real, unmodified plugin factory end-to-end through its public sync()
+    // RPC and asserts a row actually lands in the database for Antigravity.
     const db = new Database(":memory:");
     let handlers: { sync: () => unknown } | undefined;
-    const commandsByTerminalId = new Map<string, string>();
-    const stagedFiles = new Map<string, string>();
 
     const bb = {
-      settings: { define: vi.fn(() => ({ get: async () => ({ piSessionRoots: "", primeSessionRoots: "", codexProfileHomes: "" }) })) },
+      settings: { define: vi.fn(() => ({ get: async () => ({ piSessionRoots: "", primeSessionRoots: "" }) })) },
+      cli: { register: vi.fn() },
       storage: {
         database: vi.fn(() => db),
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
@@ -340,46 +458,31 @@ describe("sync RPC", () => {
           list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
           directory: vi.fn(async () => ({ directory: "/home/user" })),
         },
-        files: { write: hostFileWriteMock(stagedFiles) },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => {
-            const id = `terminal-${commandsByTerminalId.size}`;
-            commandsByTerminalId.set(id, input.start.command);
-            return { id, status: "starting" };
-          }),
-          get: vi.fn(async (args: { terminalId: string }) => ({ id: args.terminalId, status: "running" })),
-          output: vi.fn(async (args: { terminalId: string }) => {
-            const command = commandTextFor(commandsByTerminalId.get(args.terminalId) ?? "", stagedFiles);
-            const agentId = agentIdFromCommand(command);
-            const text = isAmpCommand(command)
-              ? fakeAmpScanOutput(targetAgent === "amp" ? [{
-                day: new Date().toISOString().slice(0, 10), modelProviderId: "amp", model: "gpt-5.6-sol",
-                project: "bb-plugin-usage", loggedCostUsd: null, uncachedInputTokens: 13814,
-                cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 53,
-              }] : [])
-              : agentId === targetAgent
-              ? fakeHostScanOutput(targetAgent, [{
-                day: new Date().toISOString().slice(0, 10),
-                modelProviderId: "google",
-                model: "gemini-4-ultra-preview",
-                loggedCostUsd: null,
-                uncachedInputTokens: 13814,
-                cachedInputTokens: 0,
-                cacheWriteTokens: 0,
-                outputTokens: 53,
-              }])
-              : fakeHostScanOutput(agentId ?? "codex", []); // every other agent: empty, uninteresting scan
-            return { chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false };
-          }),
-          close: vi.fn(async () => undefined),
-        },
       },
+      hosts: hostWorker((command) => {
+        const agentId = agentIdFromCommand(command);
+        const text = agentId === targetAgent
+          ? fakeHostScanOutput(targetAgent, [{
+            day: new Date().toISOString().slice(0, 10),
+            modelProviderId: "google",
+            model: "gemini-4-ultra-preview",
+            loggedCostUsd: null,
+            uncachedInputTokens: 13814,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 53,
+          }])
+          : fakeHostScanOutput(agentId ?? "codex", []); // every other agent: empty, uninteresting scan
+        return text;
+      }),
       realtime: { publish: vi.fn() },
       background: { service: vi.fn() },
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     } as unknown as BbPluginApi;
 
     await plugin(bb);
+    setAgentTracked(db, targetAgent as BuiltinAgentId, true);
+    setAgentTracked(db, "copilot", true);
     expect(handlers?.sync()).toEqual({ ok: true });
 
     await vi.waitFor(() => {
@@ -407,98 +510,6 @@ describe("sync RPC", () => {
       expect(bb.log.warn).not.toHaveBeenCalledWith(expect.stringContaining("/copilot:"));
     }
 
-    // The terminal contract caps start.command at 10,000 characters; every
-    // collector command must fit, whether inline or staged through files.write.
-    for (const command of commandsByTerminalId.values()) {
-      expect(command.length).toBeLessThanOrEqual(10_000);
-    }
-
-    db.close();
-  });
-
-  it("stages an oversized collector script through files.write and still records its rows", async () => {
-    // A huge configured session root inflates the serialized scan input enough
-    // that the compressed collector command no longer fits the terminal's
-    // 10,000-character limit, forcing the files.write staging path.
-    const db = new Database(":memory:");
-    let handlers: { sync: () => unknown } | undefined;
-    const commandsByTerminalId = new Map<string, string>();
-    const stagedFiles = new Map<string, string>();
-    const write = hostFileWriteMock(stagedFiles);
-
-    const bb = {
-      settings: {
-        define: vi.fn(() => ({
-          get: async () => ({ piSessionRoots: `/data/${randomBytes(6_000).toString("hex")}`, primeSessionRoots: "" }),
-        })),
-      },
-      storage: {
-        database: vi.fn(() => db),
-        migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
-      },
-      rpc: {
-        register: vi.fn((_contract: unknown, registered: unknown) => {
-          handlers = registered as { sync: () => unknown };
-        }),
-      },
-      sdk: {
-        hosts: {
-          list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
-          directory: vi.fn(async () => ({ directory: "/home/user" })),
-        },
-        files: { write },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => {
-            const id = `terminal-${commandsByTerminalId.size}`;
-            commandsByTerminalId.set(id, input.start.command);
-            return { id, status: "starting" };
-          }),
-          get: vi.fn(async (args: { terminalId: string }) => ({ id: args.terminalId, status: "running" })),
-          output: vi.fn(async (args: { terminalId: string }) => {
-            const command = commandTextFor(commandsByTerminalId.get(args.terminalId) ?? "", stagedFiles);
-            const agentId = agentIdFromCommand(command);
-            const text = agentId === "pi"
-              ? fakeHostScanOutput("pi", [{
-                day: new Date().toISOString().slice(0, 10),
-                modelProviderId: "google",
-                model: "gemini-2.5-pro",
-                loggedCostUsd: null,
-                uncachedInputTokens: 100,
-                cachedInputTokens: 0,
-                cacheWriteTokens: 0,
-                outputTokens: 10,
-              }])
-              : fakeHostScanOutput(agentId ?? "codex", []);
-            return { chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false };
-          }),
-          close: vi.fn(async () => undefined),
-        },
-      },
-      realtime: { publish: vi.fn() },
-      background: { service: vi.fn() },
-      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-    } as unknown as BbPluginApi;
-
-    await plugin(bb);
-    expect(handlers?.sync()).toEqual({ ok: true });
-
-    await vi.waitFor(() => {
-      const row = db.prepare("SELECT provider_id FROM usage_events WHERE provider_id = 'pi'").get();
-      expect(row).toBeTruthy();
-    }, { timeout: 2000 });
-
-    expect(write).toHaveBeenCalled();
-    for (const command of commandsByTerminalId.values()) {
-      expect(command.length).toBeLessThanOrEqual(10_000);
-    }
-    const stagedPaths = [...stagedFiles.keys()];
-    expect(stagedPaths.every((path) => path.startsWith("/home/user/.cache/bb-plugin-usage/host-command-"))).toBe(true);
-
-    const syncState = db.prepare(
-      "SELECT status, record_count recordCount FROM usage_sync_state WHERE machine_id = 'host-1' AND provider_id = 'pi'",
-    ).get();
-    expect(syncState).toEqual({ status: "ready", recordCount: 1 });
-
     db.close();
   });
 
@@ -507,11 +518,10 @@ describe("sync RPC", () => {
     // must reach syncAll()'s Promise.all, not just AGENTS/jsonAgentRoots.
     const db = new Database(":memory:");
     let handlers: { sync: () => unknown } | undefined;
-    const commandsByTerminalId = new Map<string, string>();
-    const stagedFiles = new Map<string, string>();
 
     const bb = {
       settings: { define: vi.fn(() => ({ get: async () => ({ piSessionRoots: "", primeSessionRoots: "" }) })) },
+      cli: { register: vi.fn() },
       storage: {
         database: vi.fn(() => db),
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
@@ -526,40 +536,30 @@ describe("sync RPC", () => {
           list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
           directory: vi.fn(async () => ({ directory: "/home/user" })),
         },
-        files: { write: hostFileWriteMock(stagedFiles) },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => {
-            const id = `terminal-${commandsByTerminalId.size}`;
-            commandsByTerminalId.set(id, input.start.command);
-            return { id, status: "starting" };
-          }),
-          get: vi.fn(async (args: { terminalId: string }) => ({ id: args.terminalId, status: "running" })),
-          output: vi.fn(async (args: { terminalId: string }) => {
-            const command = commandTextFor(commandsByTerminalId.get(args.terminalId) ?? "", stagedFiles);
-            const agentId = agentIdFromCommand(command);
-            const text = agentId === "dsh"
-              ? fakeHostScanOutput("dsh", [{
-                day: new Date().toISOString().slice(0, 10),
-                modelProviderId: "deepseek",
-                model: "deepseek-v4-pro",
-                loggedCostUsd: null,
-                uncachedInputTokens: 100,
-                cachedInputTokens: 0,
-                cacheWriteTokens: 0,
-                outputTokens: 20,
-              }])
-              : fakeHostScanOutput(agentId ?? "codex", []); // every other agent: empty, uninteresting scan
-            return { chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false };
-          }),
-          close: vi.fn(async () => undefined),
-        },
       },
+      hosts: hostWorker((command) => {
+        const agentId = agentIdFromCommand(command);
+        const text = agentId === "dsh"
+          ? fakeHostScanOutput("dsh", [{
+            day: new Date().toISOString().slice(0, 10),
+            modelProviderId: "deepseek",
+            model: "deepseek-v4-pro",
+            loggedCostUsd: null,
+            uncachedInputTokens: 100,
+            cachedInputTokens: 0,
+            cacheWriteTokens: 0,
+            outputTokens: 20,
+          }])
+          : fakeHostScanOutput(agentId ?? "codex", []); // every other agent: empty, uninteresting scan
+        return text;
+      }),
       realtime: { publish: vi.fn() },
       background: { service: vi.fn() },
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     } as unknown as BbPluginApi;
 
     await plugin(bb);
+    setAgentTracked(db, "dsh" as BuiltinAgentId, true);
     expect(handlers?.sync()).toEqual({ ok: true });
 
     await vi.waitFor(() => {
@@ -575,7 +575,7 @@ describe("sync RPC", () => {
     db.close();
   });
 
-  it("collects Codex profile accounts as separate dashboard agents", async () => {
+  it.each([false, true])("collects Codex profiles with sibling discovery set to %s", async (siblings) => {
     const db = new Database(":memory:");
     let handlers: {
       sync: () => unknown;
@@ -602,8 +602,6 @@ describe("sync RPC", () => {
       return JSON.parse(Buffer.from(inner[1]!, "base64").toString("utf8"));
     }
 
-    const commandsByTerminalId = new Map<string, string>();
-    const stagedFiles = new Map<string, string>();
     const day = new Date().toISOString().slice(0, 10);
     const aggregateRow = (account?: string) => ({
       day,
@@ -617,16 +615,23 @@ describe("sync RPC", () => {
       cacheWriteTokens: 5,
       outputTokens: 20,
     });
+    const hosts = hostWorker((command) => {
+      const input = scanInputFromCommand(command);
+      return input?.agentId === "codex"
+        ? fakeHostScanOutput("codex", [aggregateRow(), aggregateRow("saiens")])
+        : fakeHostScanOutput(input?.agentId ?? "codex", []);
+    });
 
     const bb = {
       settings: {
         define: vi.fn(() => ({
           get: async () => ({
             piSessionRoots: "", primeSessionRoots: "",
-            codexProfileHomes: "work=/data/work; ~/extra; /alt/codex",
+            discoverCodexSiblings: siblings, codexProfileHomes: "work=/data/work; ~/extra; /alt/codex",
           }),
         })),
       },
+      cli: { register: vi.fn() },
       storage: {
         database: vi.fn(() => db),
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
@@ -641,25 +646,8 @@ describe("sync RPC", () => {
           list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
           directory: vi.fn(async () => ({ directory: "/home/user" })),
         },
-        files: { write: hostFileWriteMock(stagedFiles) },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => {
-            const id = `terminal-${commandsByTerminalId.size}`;
-            commandsByTerminalId.set(id, input.start.command);
-            return { id, status: "starting" };
-          }),
-          get: vi.fn(async (args: { terminalId: string }) => ({ id: args.terminalId, status: "running" })),
-          output: vi.fn(async (args: { terminalId: string }) => {
-            const command = commandTextFor(commandsByTerminalId.get(args.terminalId) ?? "", stagedFiles);
-            const input = scanInputFromCommand(command);
-            const text = input?.agentId === "codex"
-              ? fakeHostScanOutput("codex", [aggregateRow(), aggregateRow("saiens")])
-              : fakeHostScanOutput(input?.agentId ?? "codex", []);
-            return { chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false };
-          }),
-          close: vi.fn(async () => undefined),
-        },
       },
+      hosts,
       realtime: { publish: vi.fn() },
       background: { service: vi.fn() },
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -672,14 +660,14 @@ describe("sync RPC", () => {
       expect(db.prepare("SELECT COUNT(*) count FROM usage_events").get()).toEqual({ count: 2 });
     }, { timeout: 2000 });
 
-    const codexScan = [...commandsByTerminalId.values()]
-      .map((command) => scanInputFromCommand(commandTextFor(command, stagedFiles)))
+    const codexScan = hosts.commands
+      .map((command) => scanInputFromCommand(command))
       .find((input) => input?.agentId === "codex");
     expect(codexScan).toMatchObject({
       roots: ["/home/user/.codex/sessions", "/home/user/.codex/archived_sessions"],
       accountRoots: [
         { root: "/home/user/.codex-profiles" },
-        { root: "/home/user", prefix: ".codex-" },
+        ...(siblings ? [{ root: "/home/user", prefix: ".codex-" }] : []),
       ],
       // work is named explicitly, ~/extra gets its basename, and the bare
       // /alt/codex home stays untagged so it merges into the base Codex agent.
@@ -1066,10 +1054,7 @@ describe("Codex reset account matching", () => {
     planLabel: "Pro", windows: [{ label: "Weekly", usedPercent: 95, resetsAt: null }],
     status: "ok", error: null, lastUpdatedAt: null,
   };
-  const bb = {
-    sdk: { hosts: { directory: vi.fn(async () => ({ directory: "/home/user" })) } },
-    log: { debug: vi.fn() },
-  } as unknown as BbPluginApi;
+  const bb = { log: { debug: vi.fn() } } as unknown as BbPluginApi;
   const output = (accountEmail: string, planType: string) => `__BB_CODEX_RESETS_BEGIN__\n${JSON.stringify({
     accountEmail, planType, resetCredits: { availableCount: 1, credits: [{ expiresAt: null }] },
   })}\n__BB_CODEX_RESETS_END__`;
@@ -1081,7 +1066,7 @@ describe("Codex reset account matching", () => {
     const wire = rpcContract.providerLimits.output.parse({ limits, accountPoolError: null });
     expect(wire.limits[0]?.resetCredits).toEqual(limits[0]?.resetCredits);
     expect(execute).toHaveBeenCalledWith(bb, { id: "laptop", name: "Laptop" }, expect.any(String), expect.any(AbortSignal),
-      expect.objectContaining({ title: "Usage: Codex reset credits", home: "/home/user" }));
+      expect.objectContaining({ title: "Usage: Codex reset credits" }));
   });
 
   it.each([
@@ -1117,409 +1102,54 @@ describe("Codex reset account matching", () => {
 });
 
 describe("host command output", () => {
-  it("collects output while the terminal is still running, then closes it", async () => {
-    const text = "query result\n__BB_HOST_COMMAND_DONE__:0\n";
-    const create = vi.fn(async (input: unknown) => ({ id: "terminal-1", status: "starting", input }));
-    const get = vi.fn(async () => ({ id: "terminal-1", status: "running" }));
-    const output = vi.fn(async () => ({
-      chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }],
-      truncated: false,
-    }));
-    const close = vi.fn(async () => undefined);
-    const bb = { sdk: { terminals: { create, get, output, close } } } as unknown as BbPluginApi;
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      "printf result",
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).resolves.toBe(text);
-
-    expect(get).toHaveBeenCalledOnce();
-    expect(output).toHaveBeenCalledOnce();
-    expect(close).toHaveBeenCalledWith({ terminalId: "terminal-1", mode: "force" });
-    expect(create.mock.calls[0]?.[0]).toMatchObject({
-      start: { mode: "command", command: expect.stringContaining("__BB_HOST_COMMAND_DONE__") },
-    });
-  });
-
-  it("surfaces a command diagnostic before closing the held terminal", async () => {
-    const text = "__BB_USAGE_ERROR__:OpenCode query failed\n__BB_HOST_COMMAND_DONE__:1\n";
-    const close = vi.fn(async () => undefined);
-    const bb = {
-      sdk: { terminals: {
-        create: vi.fn(async () => ({ id: "terminal-1", status: "starting" })),
-        get: vi.fn(async () => ({ id: "terminal-1", status: "running" })),
-        output: vi.fn(async () => ({ chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false })),
-        close,
-      } },
-    } as unknown as BbPluginApi;
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      "exit 127",
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).rejects.toThrow("OpenCode query failed");
-    expect(close).toHaveBeenCalledOnce();
-  });
-
-  it("surfaces bounded terminal output when a command has no structured diagnostic", async () => {
-    const text = "CLI compatibility error\n__BB_HOST_COMMAND_DONE__:1\n";
-    const bb = {
-      sdk: { terminals: {
-        create: vi.fn(async () => ({ id: "terminal-1", status: "starting" })),
-        get: vi.fn(async () => ({ id: "terminal-1", status: "running" })),
-        output: vi.fn(async () => ({ chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false })),
-        close: vi.fn(async () => undefined),
-      } },
-    } as unknown as BbPluginApi;
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      "exit 1",
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).rejects.toThrow("CLI compatibility error");
-  });
-
-  it("times out and closes a stalled machine terminal", async () => {
-    const close = vi.fn(async () => undefined);
-    const bb = {
-      sdk: { terminals: {
-        create: vi.fn(async () => ({ id: "terminal-1", status: "starting" })),
-        get: vi.fn(async () => ({ id: "terminal-1", status: "running" })),
-        output: vi.fn(async () => ({ chunks: [], truncated: false })),
-        close,
-      } },
-    } as unknown as BbPluginApi;
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Stalled machine" },
-      "opencode db query",
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1, pollMs: 1, home: "/home/user" },
-    )).rejects.toThrow("timed out");
-    expect(close).toHaveBeenCalledWith({ terminalId: "terminal-1", mode: "force" });
-  });
-
-  function stagedRun(text: string, overrides: { write?: unknown; directory?: unknown } = {}) {
-    const stagedFiles = new Map<string, string>();
-    const create = vi.fn(async (input: { start: { command: string } }) => ({ id: "terminal-1", status: "starting", input }));
-    const bb = {
-      sdk: {
-        files: { write: overrides.write ?? hostFileWriteMock(stagedFiles) },
-        hosts: { directory: overrides.directory ?? vi.fn(async () => ({ directory: "/resolved/home" })) },
-        terminals: {
-          create,
-          get: vi.fn(async () => ({ id: "terminal-1", status: "running" })),
-          output: vi.fn(async () => ({
-            chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }],
-            truncated: false,
-          })),
-          close: vi.fn(async () => undefined),
-        },
-      },
-      log: { debug: vi.fn() },
-    } as unknown as BbPluginApi;
-    return { bb, create, stagedFiles };
-  }
-
-  it("stages oversized commands on the host and runs them with sh", async () => {
-    const command = `printf '%s' '${"x".repeat(11_000)}'`;
-    const text = "scan result\n__BB_HOST_COMMAND_DONE__:0\n";
-    const { bb, create, stagedFiles } = stagedRun(text);
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      command,
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).resolves.toBe(text);
-
-    const startCommand = create.mock.calls[0]![0].start.command;
-    expect(startCommand.length).toBeLessThanOrEqual(10_000);
-    expect(startCommand).toContain("__BB_HOST_COMMAND_DONE__");
-
-    const stagedPaths = [...stagedFiles.keys()];
-    expect(stagedPaths).toHaveLength(1);
-    expect(stagedPaths[0]).toMatch(/^\/home\/user\/\.cache\/bb-plugin-usage\/host-command-[0-9a-f]{64}\.sh$/);
-    expect(stagedFiles.get(stagedPaths[0]!)).toBe(command);
-    expect(startCommand).toContain(`sh '${stagedPaths[0]}'`);
-    expect(bb.sdk.files.write).toHaveBeenCalledWith(expect.objectContaining({
-      hostId: "host-1",
-      path: stagedPaths[0],
-      content: command,
-      createParents: true,
-    }));
-    expect(bb.sdk.hosts.directory).not.toHaveBeenCalled();
-  });
-
-  it("reuses an identical staged script across concurrent runs without rewriting it", async () => {
-    const command = `printf '%s' '${"x".repeat(11_000)}'`;
-    const text = "scan result\n__BB_HOST_COMMAND_DONE__:0\n";
-    const { bb, create, stagedFiles } = stagedRun(text);
-    const storeFile = vi.spyOn(stagedFiles, "set");
-
-    const results = await Promise.all([0, 1].map(() => runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      command,
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )));
-
-    expect(results).toEqual([text, text]);
-    expect(storeFile).toHaveBeenCalledOnce();
-    expect(stagedFiles.size).toBe(1);
-    expect(create).toHaveBeenCalledTimes(2);
-    expect(create.mock.calls[0]![0].start.command).toBe(create.mock.calls[1]![0].start.command);
-    const writes = await Promise.all(vi.mocked(bb.sdk.files.write).mock.results.map((result) => result.value));
-    expect(writes.map((result) => result.outcome)).toEqual(["written", "conflict"]);
-  });
-
-  it("does not launch a terminal when cancelled during the staging write", async () => {
-    const command = `printf '%s' '${"x".repeat(11_000)}'`;
-    const controller = new AbortController();
-    const reason = new Error("Usage sync cancelled");
-    let finishWrite!: () => void;
-    const write = vi.fn(async () => {
-      await new Promise<void>((resolve) => { finishWrite = resolve; });
-      return { outcome: "written" as const, sha256: createHash("sha256").update(command).digest("hex") };
-    });
-    const { bb, create } = stagedRun("unreachable\n__BB_HOST_COMMAND_DONE__:0\n", { write });
-
-    const result = runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      command,
-      controller.signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    );
-    const rejection = expect(result).rejects.toBe(reason);
-    expect(write).toHaveBeenCalledOnce();
-    controller.abort(reason);
-    finishWrite();
-
-    await rejection;
-    expect(create).not.toHaveBeenCalled();
-    expect(bb.sdk.terminals.close).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    { outcome: "conflict" as const, currentSha256: "mismatch" },
-    { outcome: "written" as const, sha256: "wrong", sizeBytes: 1 },
-  ])("surfaces the staging error when the staged file cannot be verified (%s)", async (result) => {
-    const command = `printf '%s' '${"x".repeat(11_000)}'`;
-    const write = vi.fn(async () => result);
-    const { bb, create } = stagedRun("unreachable\n__BB_HOST_COMMAND_DONE__:0\n", { write });
-
-    // An oversized command cannot be submitted inline either, so the staging
-    // failure is reported instead of creating a terminal the host must reject.
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      command,
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).rejects.toThrow("Usage test could not stage its command on Machine: the staged command file did not verify");
-
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it("surfaces the staging error when the host file write throws", async () => {
-    const command = `printf '%s' '${"x".repeat(11_000)}'`;
-    const write = vi.fn(async () => { throw new Error("host.write_file unsupported"); });
-    const { bb, create } = stagedRun("unreachable\n__BB_HOST_COMMAND_DONE__:0\n", { write });
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      command,
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).rejects.toThrow("Usage test could not stage its command on Machine: host.write_file unsupported");
-
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it("surfaces staged command diagnostics and exit codes identically", async () => {
-    const command = `printf '%s' '${"x".repeat(11_000)}'`;
-    const { bb } = stagedRun("__BB_USAGE_ERROR__:collector broke\n__BB_HOST_COMMAND_DONE__:1\n");
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      command,
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).rejects.toThrow("collector broke");
-  });
-
-  it("keeps commands under the limit inline without touching the files API", async () => {
-    const write = vi.fn();
-    const { bb } = stagedRun("small\n__BB_HOST_COMMAND_DONE__:0\n", { write });
-
-    await expect(runHostCommand(
-      bb,
-      { id: "host-1", name: "Machine" },
-      "printf small",
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: "/home/user" },
-    )).resolves.toContain("small");
-    expect(write).not.toHaveBeenCalled();
-  });
-});
-
-describe("Windows host command output", () => {
-  const windowsHome = "C:\\Users\\me";
-
-  // Simulates a Windows host: files live in a map, and the collector "runs"
-  // when the terminal is polled, writing whatever `finish` returns.
-  function windowsRun(options: {
-    finish?: (runDirectory: string, files: Map<string, string>) => void;
-    states?: string[];
-    terminalText?: string;
-    unreadable?: string[];
-    home?: string;
-  } = {}) {
-    const files = new Map<string, string>();
-    let runDirectory = "";
-    let polls = 0;
-    const write = vi.fn(async (args: { path: string; content: string }) => {
-      files.set(args.path, args.content);
-      runDirectory = args.path.replace(/\/command\.sh$/, "");
-      return { outcome: "written" as const, sha256: "", sizeBytes: args.content.length };
-    });
-    const read = vi.fn(async (args: { path: string }) => {
-      const content = files.get(args.path);
-      if (content === undefined || options.unreadable?.some((suffix) => args.path.endsWith(suffix))) {
-        throw new Error(`ENOENT: ${args.path}`);
-      }
-      return { content, contentEncoding: "utf8" as const, sizeBytes: Buffer.byteLength(content), path: args.path, sha256: "" };
-    });
-    const remove = vi.fn(async (args: { path: string }) => {
-      for (const path of files.keys()) if (path.startsWith(`${args.path}/`)) files.delete(path);
-    });
-    const get = vi.fn(async () => {
-      const status = options.states?.[Math.min(polls, options.states.length - 1)] ?? "running";
-      if (polls === 0) options.finish?.(runDirectory, files);
-      polls += 1;
-      return { id: "terminal-1", status };
-    });
-    const bb = {
-      sdk: {
-        files: { write, read, remove },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => ({ id: "terminal-1", status: "starting", input })),
-          get,
-          output: vi.fn(async () => ({
-            chunks: [{ seq: 1, dataBase64: Buffer.from(options.terminalText ?? "").toString("base64") }],
-            truncated: false,
-          })),
-          close: vi.fn(async () => undefined),
-        },
-      },
-    } as unknown as BbPluginApi;
-    const run = (command = "printf result") => runHostCommand(
-      bb,
-      { id: "host-1", name: "Windows machine" },
-      command,
-      new AbortController().signal,
-      { title: "Usage test", timeoutMs: 1_000, pollMs: 1, home: options.home ?? windowsHome },
-    );
-    return { bb, files, run, runDirectory: () => runDirectory };
-  }
-
-  const finishWith = (output: string, status: string) => (runDirectory: string, files: Map<string, string>) => {
-    files.set(`${runDirectory}/output.txt`, output);
-    files.set(`${runDirectory}/status`, status);
+  const machine = { id: "host-1", name: "Machine" };
+  const hostReturning = (result: unknown) => {
+    const call = vi.fn(async () => result);
+    return { bb: { hosts: { experimental_client: vi.fn(() => ({ call })) } } as unknown as BbPluginApi, call };
   };
+  const run = (bb: BbPluginApi, signal = new AbortController().signal, timeoutMs = 1_000) =>
+    runHostCommand(bb, machine, "printf result", signal, { title: "Usage test", timeoutMs });
 
-  it("runs the command under sh through a file-backed launcher and cleans up", async () => {
-    const { bb, files, run, runDirectory } = windowsRun({ finish: finishWith("scan result\n", "0") });
+  it("runs the command on the machine's host worker and returns its output", async () => {
+    const { bb, call } = hostReturning({ status: "exited", exitCode: 0, output: "query result\n" });
+    const signal = new AbortController().signal;
 
-    await expect(run("printf result")).resolves.toBe("scan result\n");
-
-    expect(runDirectory()).toMatch(/^C:\/Users\/me\/\.cache\/bb-plugin-usage\/runs\/[0-9a-f-]{36}$/);
-    const script = vi.mocked(bb.sdk.files.write).mock.calls[0]![0].content;
-    expect(script.startsWith("HOME='C:/Users/me'; export HOME; ")).toBe(true);
-    expect(script).toContain(`( printf result ) > '${runDirectory()}/output.txt' 2>&1`);
-    expect(script).toContain(`mv -f '${runDirectory()}/status.tmp' '${runDirectory()}/status'`);
-
-    const launcher = vi.mocked(bb.sdk.terminals.create).mock.calls[0]![0].start;
-    expect(launcher).toMatchObject({ mode: "command" });
-    const encoded = (launcher as { command: string }).command
-      .match(/^powershell\.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ([A-Za-z0-9+/=]+)$/)?.[1];
-    expect(encoded).toBeDefined();
-    const decoded = Buffer.from(encoded!, "base64").toString("utf16le");
-    expect(decoded).toContain(`& $bbSh '${runDirectory()}/command.sh'`);
-    expect(decoded).toContain("exit $LASTEXITCODE");
-
-    expect(bb.sdk.terminals.output).not.toHaveBeenCalled();
-    expect(bb.sdk.terminals.close).toHaveBeenCalledWith({ terminalId: "terminal-1", mode: "force" });
-    expect(bb.sdk.files.remove).toHaveBeenCalledWith({ hostId: "host-1", path: runDirectory(), recursive: true });
-    expect(files.size).toBe(0);
+    await expect(run(bb, signal)).resolves.toBe("query result\n");
+    expect(call).toHaveBeenCalledWith("run", { command: "printf result" }, { hostId: "host-1", signal, timeoutMs: 1_000 });
   });
 
-  it.each([
-    ["an ASCII apostrophe", "C:\\Users\\O'Brien Smith", "O''Brien Smith"],
-    ["a curly apostrophe", "C:\\Users\\O\u2019Brien Smith", "O\u2019\u2019Brien Smith"],
-  ])("quotes a home path with %s for PowerShell and sh", async (_label, home, escaped) => {
-    const { bb, run, runDirectory } = windowsRun({ home, finish: finishWith("ok\n", "0") });
-
-    await expect(run()).resolves.toBe("ok\n");
-
-    const launcher = (vi.mocked(bb.sdk.terminals.create).mock.calls[0]![0].start as { command: string }).command;
-    const decoded = Buffer.from(launcher.split(" ").at(-1)!, "base64").toString("utf16le");
-    const quotedDirectory = runDirectory().replace(/^C:\/Users\/[^/]+/, `C:/Users/${escaped}`);
-    expect(decoded).toContain(`& $bbSh '${quotedDirectory}/command.sh'`);
-    expect(decoded).toContain(`-LiteralPath '${quotedDirectory}/status'`);
-    // Native node and python receive $HOME paths verbatim, so HOME must be a
-    // C:/ path rather than an MSYS /c/ path that conversion might skip.
-    const script = vi.mocked(bb.sdk.files.write).mock.calls[0]![0].content;
-    expect(script.startsWith(`HOME='${home.replace(/\\/g, "/").replace(/'/g, `'"'"'`)}'; export HOME; `)).toBe(true);
+  it("surfaces a command diagnostic for a nonzero exit", async () => {
+    const { bb } = hostReturning({ status: "exited", exitCode: 1, output: "__BB_USAGE_ERROR__:OpenCode query failed\n" });
+    await expect(run(bb)).rejects.toThrow("OpenCode query failed");
   });
 
-  it("surfaces the collector diagnostic for a nonzero exit status", async () => {
-    const { run } = windowsRun({ finish: finishWith("__BB_USAGE_ERROR__:Node.js is required\n", "127") });
-
-    await expect(run()).rejects.toThrow("Node.js is required");
+  it("surfaces bounded output when a failed command has no structured diagnostic", async () => {
+    const { bb } = hostReturning({ status: "exited", exitCode: 1, output: `${"x".repeat(1_000)}CLI compatibility error\n` });
+    const error = await run(bb).catch((caught: Error) => caught);
+    expect(error.message).toMatch(/CLI compatibility error$/);
+    expect(error.message.length).toBeLessThanOrEqual(300);
   });
 
-  it("collects a status written just before the terminal exits", async () => {
-    const { run } = windowsRun({ finish: finishWith("late result\n", "0"), states: ["exited"] });
-
-    await expect(run()).resolves.toBe("late result\n");
+  it("names the exit code when a failed command printed nothing", async () => {
+    const { bb } = hostReturning({ status: "exited", exitCode: 127, output: "" });
+    await expect(run(bb)).rejects.toThrow("Usage test exited with code 127.");
   });
 
-  it("reports the launcher's terminal output when it exits without a status", async () => {
-    const { bb, run } = windowsRun({
-      states: ["exited"],
-      terminalText: "\x1b[31mpowershell.exe: The term is not recognized\x1b[0m\r\n",
-    });
-
-    await expect(run()).rejects.toThrow("Usage test stopped before its output could be collected: powershell.exe: The term is not recognized");
-    expect(bb.sdk.files.remove).toHaveBeenCalledOnce();
+  it("reports the output limit", async () => {
+    const { bb } = hostReturning({ status: "output-limit" });
+    await expect(run(bb)).rejects.toThrow("Usage test exceeded the 900 KB output limit.");
   });
 
-  it("fails instead of returning empty output when the output file cannot be read", async () => {
-    const { run } = windowsRun({ finish: finishWith("scan result\n", "0"), unreadable: ["/output.txt"] });
-
-    await expect(run()).rejects.toThrow("Usage test finished but its output could not be read.");
+  it("reports a call that fails after its deadline as a timeout", async () => {
+    const call = vi.fn(() => new Promise((_resolve, reject) => setTimeout(() => reject(new Error("Host plugin call was cancelled")), 30)));
+    const bb = { hosts: { experimental_client: () => ({ call }) } } as unknown as BbPluginApi;
+    await expect(run(bb, new AbortController().signal, 10)).rejects.toThrow("Usage test timed out after 1 seconds.");
   });
 
-  it("does not launch a terminal when the command cannot be staged", async () => {
-    const { bb, run } = windowsRun();
-    vi.mocked(bb.sdk.files.write).mockRejectedValueOnce(new Error("disk full"));
-
-    await expect(run()).rejects.toThrow("Usage test could not stage its command on Windows machine: disk full");
-    expect(bb.sdk.terminals.create).not.toHaveBeenCalled();
+  it("passes other host worker failures through", async () => {
+    const call = vi.fn(async () => { throw new Error("host is not connected"); });
+    const bb = { hosts: { experimental_client: () => ({ call }) } } as unknown as BbPluginApi;
+    await expect(run(bb)).rejects.toThrow("host is not connected");
   });
 });
 
@@ -1649,7 +1279,7 @@ describe("OpenCode query", () => {
       CREATE TABLE usage_event_sources (event_key TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY (event_key, source_id));
       CREATE TABLE usage_sync_state (
         machine_id TEXT NOT NULL, provider_id TEXT NOT NULL, status TEXT NOT NULL, last_attempt_at TEXT,
-        last_success_at TEXT, record_count INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (machine_id, provider_id)
+        last_success_at TEXT, record_count INTEGER NOT NULL DEFAULT 0, error TEXT, missing_scans INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (machine_id, provider_id)
       );
       INSERT INTO usage_events (event_key) VALUES ('existing-event');
       INSERT INTO usage_sources (source_id, machine_id, machine_name, provider_id)
@@ -1664,7 +1294,6 @@ describe("OpenCode query", () => {
       bb,
       db as unknown as ReturnType<BbPluginApi["storage"]["database"]>,
       { id: "host-1", name: "Machine" },
-      "/home/user",
       new AbortController().signal,
       async () => { throw new Error("query stalled"); },
     )).resolves.toBeUndefined();
@@ -1679,7 +1308,6 @@ describe("OpenCode query", () => {
       bb,
       db as unknown as ReturnType<BbPluginApi["storage"]["database"]>,
       { id: "host-1", name: "Machine" },
-      "/home/user",
       new AbortController().signal,
       async () => { throw new Error("OpenCode CLI is required to collect OpenCode usage."); },
     )).resolves.toBeUndefined();
@@ -1687,7 +1315,7 @@ describe("OpenCode query", () => {
     expect(db.prepare("SELECT status, record_count recordCount, error FROM usage_sync_state").get()).toEqual({
       status: "skipped",
       recordCount: 1,
-      error: "OpenCode CLI is not installed; hosted OpenCode Go usage is already collected via Prime Agent sessions.",
+      error: "OpenCode CLI is not installed on this machine.",
     });
     expect(info).toHaveBeenCalledWith("Machine/opencode: skipped (no local OpenCode CLI)");
 
@@ -1695,7 +1323,6 @@ describe("OpenCode query", () => {
       bb,
       db as unknown as ReturnType<BbPluginApi["storage"]["database"]>,
       { id: "host-1", name: "Machine" },
-      "/home/user",
       new AbortController().signal,
       async () => "__BB_USAGE_BEGIN__\n[{}]\n__BB_USAGE_END__:0\n__BB_HOST_COMMAND_DONE__:0\n",
     )).resolves.toBeUndefined();
@@ -1770,7 +1397,7 @@ describe("SQLite collector sync (Devin, Kilo Code)", () => {
         cached_input_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
         uncached_input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
         model_provider_id TEXT NOT NULL DEFAULT 'unknown', model_provider_name TEXT NOT NULL DEFAULT 'Unknown',
-        logged_cost_usd REAL, pricing_status TEXT NOT NULL DEFAULT 'unknown', project TEXT NOT NULL DEFAULT 'Unknown'
+        reported_provider_id TEXT, logged_cost_usd REAL, pricing_status TEXT NOT NULL DEFAULT 'unknown', project TEXT NOT NULL DEFAULT 'Unknown'
       );
       CREATE TABLE usage_sources (
         source_id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, machine_name TEXT NOT NULL,
@@ -1780,7 +1407,7 @@ describe("SQLite collector sync (Devin, Kilo Code)", () => {
       CREATE TABLE usage_event_sources (event_key TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY (event_key, source_id));
       CREATE TABLE usage_sync_state (
         machine_id TEXT NOT NULL, provider_id TEXT NOT NULL, status TEXT NOT NULL, last_attempt_at TEXT,
-        last_success_at TEXT, record_count INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY (machine_id, provider_id)
+        last_success_at TEXT, record_count INTEGER NOT NULL DEFAULT 0, error TEXT, missing_scans INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (machine_id, provider_id)
       );
     `);
     return db;
@@ -1892,10 +1519,9 @@ describe("SQLite collector sync (Devin, Kilo Code)", () => {
   it("dispatches a Devin scan through syncAll like the JSON agents", async () => {
     const db = new Database(":memory:");
     let handlers: { sync: () => unknown } | undefined;
-    const commandsByTerminalId = new Map<string, string>();
-    const stagedFiles = new Map<string, string>();
     const bb = {
       settings: { define: vi.fn(() => ({ get: async () => ({ piSessionRoots: "", primeSessionRoots: "" }) })) },
+      cli: { register: vi.fn() },
       storage: {
         database: vi.fn(() => db),
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
@@ -1910,40 +1536,31 @@ describe("SQLite collector sync (Devin, Kilo Code)", () => {
           list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
           directory: vi.fn(async () => ({ directory: "/home/user" })),
         },
-        files: { write: hostFileWriteMock(stagedFiles) },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => {
-            const id = `terminal-${commandsByTerminalId.size}`;
-            commandsByTerminalId.set(id, input.start.command);
-            return { id, status: "starting" };
-          }),
-          get: vi.fn(async (args: { terminalId: string }) => ({ id: args.terminalId, status: "running" })),
-          output: vi.fn(async (args: { terminalId: string }) => {
-            const agentId = decodeCollectorInput(commandTextFor(commandsByTerminalId.get(args.terminalId) ?? "", stagedFiles))?.agentId;
-            const text = agentId === "devin"
-              ? fakeHostScanOutput("devin", [{
-                day: new Date().toISOString().slice(0, 10),
-                modelProviderId: "devin",
-                model: "swe-2-max",
-                project: "project-a",
-                loggedCostUsd: null,
-                uncachedInputTokens: 150,
-                cachedInputTokens: 60,
-                cacheWriteTokens: 5,
-                outputTokens: 30,
-              }])
-              : fakeHostScanOutput(agentId ?? "codex", []);
-            return { chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false };
-          }),
-          close: vi.fn(async () => undefined),
-        },
       },
+      hosts: hostWorker((command) => {
+        const agentId = decodeCollectorInput(command)?.agentId;
+        const text = agentId === "devin"
+          ? fakeHostScanOutput("devin", [{
+            day: new Date().toISOString().slice(0, 10),
+            modelProviderId: "devin",
+            model: "swe-2-max",
+            project: "project-a",
+            loggedCostUsd: null,
+            uncachedInputTokens: 150,
+            cachedInputTokens: 60,
+            cacheWriteTokens: 5,
+            outputTokens: 30,
+          }])
+          : fakeHostScanOutput(agentId ?? "codex", []);
+        return text;
+      }),
       realtime: { publish: vi.fn() },
       background: { service: vi.fn() },
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     } as unknown as BbPluginApi;
 
     await plugin(bb);
+    setAgentTracked(db, "devin" as BuiltinAgentId, true);
     expect(handlers?.sync()).toEqual({ ok: true });
 
     await vi.waitFor(() => {
@@ -2060,7 +1677,7 @@ describe("OpenCode Go limits", () => {
     const info = vi.fn();
     const bb = { log: { info, warn: vi.fn(), debug: vi.fn() } } as unknown as BbPluginApi;
 
-    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => markedOutput);
+    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => markedOutput);
 
     const row = db.prepare("SELECT machine_id, machine_name, plan_label, windows_json FROM opencode_go_limits").get() as {
       machine_id: string; machine_name: string; plan_label: string; windows_json: string;
@@ -2087,7 +1704,7 @@ describe("OpenCode Go limits", () => {
       "",
     ].join("\n");
 
-    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => output);
+    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => output);
 
     expect(loadStoredOpenCodeGoLimits(db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, new Set(["host-1"])))
       .toEqual([expect.objectContaining({ accountIdentity: "a".repeat(64) })]);
@@ -2097,9 +1714,9 @@ describe("OpenCode Go limits", () => {
     const db = goLimitsDb();
     const warn = vi.fn();
     const bb = { log: { info: vi.fn(), warn, debug: vi.fn() } } as unknown as BbPluginApi;
-    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => markedOutput);
+    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => markedOutput);
 
-    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => {
+    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => {
       throw new Error("Usage: OpenCode Go limits timed out after 60 seconds.");
     });
 
@@ -2117,13 +1734,13 @@ describe("OpenCode Go limits", () => {
     const db = goLimitsDb();
     const warn = vi.fn();
     const bb = { log: { info: vi.fn(), warn, debug: vi.fn() } } as unknown as BbPluginApi;
-    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => markedOutput);
+    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => markedOutput);
 
     for (const diagnostic of [
       "collector failed near no-opencode-go-credential handling",
       "no-opencode-go-plan response was malformed",
     ]) {
-      await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => {
+      await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => {
         throw new Error(diagnostic);
       });
     }
@@ -2137,10 +1754,10 @@ describe("OpenCode Go limits", () => {
     const db = goLimitsDb();
     const debug = vi.fn();
     const bb = { log: { info: vi.fn(), warn: vi.fn(), debug } } as unknown as BbPluginApi;
-    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => markedOutput);
+    await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => markedOutput);
 
     for (const diagnostic of ["no-opencode-go-credential", "no-opencode-go-plan"]) {
-      await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, "/home/user", new AbortController().signal, async () => {
+      await syncOpenCodeGo(bb, db as unknown as ReturnType<BbPluginApi["storage"]["database"]>, { id: "host-1", name: "Machine" }, new AbortController().signal, async () => {
         throw new Error(diagnostic);
       });
     }
@@ -2205,12 +1822,12 @@ describe("Grok limit snapshots", () => {
       const bb = { log: { warn } } as unknown as BbPluginApi;
       const machine = { id: "host-grok", name: "Grok machine" };
       const connected = new Set([machine.id]);
-      await syncGrokLimits(bb, db, machine, "/home/user", AbortSignal.timeout(1000), async () => { throw new Error("Node.js is required"); });
+      await syncGrokLimits(bb, db, machine, AbortSignal.timeout(1000), async () => { throw new Error("Node.js is required"); });
       expect(loadStoredGrokLimits(db, connected)).toEqual([]);
       expect(db.prepare("SELECT error FROM grok_limits").get()).toEqual({ error: "Node.js is required" });
       expect(warn).toHaveBeenCalled();
       const snapshot = { accountIdentity: "a".repeat(64), windows: [{ label: "Weekly credits", usedPercent: 0, resetsAt: null }] };
-      await syncGrokLimits(bb, db, machine, "/home/user", AbortSignal.timeout(1000), async () => `__BB_USAGE_BEGIN__\n${JSON.stringify(snapshot)}\n__BB_USAGE_END__:0`);
+      await syncGrokLimits(bb, db, machine, AbortSignal.timeout(1000), async () => `__BB_USAGE_BEGIN__\n${JSON.stringify(snapshot)}\n__BB_USAGE_END__:0`);
       expect(loadStoredGrokLimits(db, connected)).toEqual([expect.objectContaining({ status: "ok", error: null, windows: snapshot.windows })]);
     } finally { db.close(); }
   });
@@ -2221,12 +1838,12 @@ describe("Grok limit snapshots", () => {
     const bb = { log: { warn: vi.fn() } } as unknown as BbPluginApi;
     const machine = { id: "host-grok", name: "Grok machine" };
     const snapshot = { accountIdentity: "a".repeat(64), windows: [{ label: "Weekly credits", usedPercent: 40, resetsAt: null }] };
-    await syncGrokLimits(bb, db, machine, "/home/user", AbortSignal.timeout(1000), async () => `__BB_USAGE_BEGIN__\n${JSON.stringify(snapshot)}\n__BB_USAGE_END__:0`);
+    await syncGrokLimits(bb, db, machine, AbortSignal.timeout(1000), async () => `__BB_USAGE_BEGIN__\n${JSON.stringify(snapshot)}\n__BB_USAGE_END__:0`);
     expect(loadStoredGrokLimits(db, new Set([machine.id]))).toEqual([expect.objectContaining({ status: "ok", windows: snapshot.windows, accountIdentity: snapshot.accountIdentity })]);
-    await syncGrokLimits(bb, db, machine, "/home/user", AbortSignal.timeout(1000), async () => { throw new Error("Request failed"); });
+    await syncGrokLimits(bb, db, machine, AbortSignal.timeout(1000), async () => { throw new Error("Request failed"); });
     expect(loadStoredGrokLimits(db, new Set([machine.id]))).toEqual([expect.objectContaining({ status: "error", windows: snapshot.windows, error: "Request failed" })]);
     expect(loadStoredGrokLimits(db, new Set())).toEqual([]);
-    await syncGrokLimits(bb, db, machine, "/home/user", AbortSignal.timeout(1000), async () => "__BB_USAGE_ERROR__:no-grok-credential");
+    await syncGrokLimits(bb, db, machine, AbortSignal.timeout(1000), async () => "__BB_USAGE_ERROR__:no-grok-credential");
     expect(loadStoredGrokLimits(db, new Set([machine.id]))).toEqual([]);
     db.close();
   });
@@ -2248,6 +1865,7 @@ describe("Account Pooler limits RPC integration", () => {
     const hosts = vi.fn().mockResolvedValue([]);
     const bb = {
       settings: { define: vi.fn() },
+      cli: { register: vi.fn() },
       storage: {
         database: () => db,
         migrate: (_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); },
@@ -2327,6 +1945,7 @@ describe("provider limits after a reset", () => {
     });
     const bb = {
       settings: { define: vi.fn() },
+      cli: { register: vi.fn() },
       storage: {
         database: () => db,
         migrate: (_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); },
@@ -2431,37 +2050,24 @@ describe("retained usage through the real sync path", () => {
     return { day: DAY, modelProviderId: "openai", model: "gpt-test", project: "proj", loggedCostUsd: null,
       uncachedInputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 500, ...overrides };
   }
-  function insertRetainedCodexBucket(db: Database.Database, project: string, tokens = 1500) {
-    const source = db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='codex'").get() as { id: string };
-    const key = `codex:host-1:${DAY}:openai:gpt-test:${project}`;
-    db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
-      cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens,
-      uncached_input_tokens, output_tokens, model_provider_id, model_provider_name,
-      logged_cost_usd, pricing_status, project)
-      VALUES (?, ?, ?, 'codex', 'Codex', 'gpt-test', ?, 0, ?, 0, 0, ?, 500,
-        'openai', 'OpenAI', NULL, 'estimated', ?)`).run(key, `${DAY}T00:00:00.000Z`, DAY, tokens / 1000, tokens, tokens - 500, project);
-    db.prepare("INSERT INTO usage_event_sources (event_key, source_id) VALUES (?, ?)").run(key, source.id);
-    return key;
-  }
   function fakeHostScanOutputWith(agentId: string, rows: Array<Record<string, unknown>>, failureCount: number, homes?: Array<{ homeTag: string; account: string }>) {
     const scan = { agentId, fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount, error: null, rows, homes };
     const encoded = gzipSync(Buffer.from(JSON.stringify(scan))).toString("base64");
-    return `${SCAN_BEGIN}\n${encoded}\n${SCAN_END}\n__BB_HOST_COMMAND_DONE__:0\n`;
+    return `${SCAN_BEGIN}\n${encoded}\n${SCAN_END}\n`;
   }
 
   // Drives the unmodified plugin factory end-to-end through its public sync()
   // RPC (like the Antigravity regression test above); the mutable `state`
   // object lets each subsequent sync serve a different pi scan.
-  async function bootHarness(state: { rows: Array<Record<string, unknown>>; failureCount: number; codexHomes?: string; codexProfileHomes?: string; piSessionRoots?: string; homes?: Array<{ homeTag: string; account: string }> }, targetAgent = "pi") {
+  async function bootHarness(state: { rows: Array<Record<string, unknown>>; failureCount: number; codexHomes?: string; codexProfileHomes?: string; homes?: Array<{ homeTag: string; account: string }> }, targetAgent = "pi") {
     const db = new Database(":memory:");
     let handlers: { sync: () => unknown; dashboard: () => Promise<{ sync: { running: boolean } }> } | undefined;
-    const commandsByTerminalId = new Map<string, string>();
-    const stagedFiles = new Map<string, string>();
     const bb = {
       settings: { define: vi.fn(() => ({ get: async () => ({
         codexHomes: state.codexHomes ?? "", codexProfileHomes: state.codexProfileHomes ?? "",
-        piSessionRoots: state.piSessionRoots ?? "", primeSessionRoots: "",
+        piSessionRoots: "", primeSessionRoots: "",
       }) })) },
+      cli: { register: vi.fn() },
       storage: {
         database: vi.fn(() => db),
         migrate: vi.fn((_db: unknown, statements: string[]) => { for (const statement of statements) db.exec(statement); }),
@@ -2476,31 +2082,24 @@ describe("retained usage through the real sync path", () => {
           list: vi.fn(async () => [{ id: "host-1", name: "Machine", status: "connected" }]),
           directory: vi.fn(async () => ({ directory: "/home/user" })),
         },
-        files: { write: hostFileWriteMock(stagedFiles) },
-        terminals: {
-          create: vi.fn(async (input: { start: { command: string } }) => {
-            const id = `terminal-${commandsByTerminalId.size}`;
-            commandsByTerminalId.set(id, input.start.command);
-            return { id, status: "starting" };
-          }),
-          get: vi.fn(async (args: { terminalId: string }) => ({ id: args.terminalId, status: "running" })),
-          output: vi.fn(async (args: { terminalId: string }) => {
-            const command = commandTextFor(commandsByTerminalId.get(args.terminalId) ?? "", stagedFiles);
-            const agentId = agentIdFromCommand(command);
-            const text = agentId === targetAgent
-              ? fakeHostScanOutputWith(targetAgent, state.rows, state.failureCount, state.homes)
-              : fakeHostScanOutput(agentId ?? "codex", []);
-            return { chunks: [{ seq: 1, dataBase64: Buffer.from(text).toString("base64") }], truncated: false };
-          }),
-          close: vi.fn(async () => undefined),
-        },
       },
+      hosts: hostWorker((command) => {
+        const agentId = agentIdFromCommand(command);
+        const text = agentId === targetAgent
+          ? fakeHostScanOutputWith(targetAgent, state.rows, state.failureCount, state.homes ??
+            codexAccountHomes(state.codexProfileHomes ?? "", "/home/user").map(({ home, account }) => ({
+              homeTag: codexHomeTag(home), account,
+            })))
+          : fakeHostScanOutput(agentId ?? "codex", []);
+        return text;
+      }),
       realtime: { publish: vi.fn() },
       background: { service: vi.fn() },
       log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     } as unknown as BbPluginApi;
 
     await plugin(bb);
+    setAgentTracked(db, targetAgent as BuiltinAgentId, true);
     expect(handlers?.sync()).toEqual({ ok: true });
     await vi.waitFor(async () => expect((await handlers!.dashboard()).sync.running).toBe(false));
     return { db, syncAgain: async () => {
@@ -2510,80 +2109,53 @@ describe("retained usage through the real sync path", () => {
   }
 
 
-  it("merges routed Codex models and reprices retained history without changing event identities", async () => {
-    setPricingCatalog(catalog(1000), "codex-model-prefix-v1");
-    const rows = [piRow(), piRow({ model: "codex/gpt-test" }), piRow({ model: " Codex/GPT-Test " }),
-      piRow({ model: "openai/codex/gpt-test" }), piRow({ model: "other/gpt-test" }), piRow({ model: "group/smart-split" }),
-      piRow({ modelProviderId: "group", model: "codex/gpt-test" }),
-      piRow({ modelProviderId: "cliproxy", model: "codex/gpt-test" })];
-    const state = { rows, failureCount: 0 };
-    const { db, syncAgain } = await bootHarness(state, "codex");
-    try {
-      const keys = db.prepare("SELECT event_key FROM usage_events ORDER BY event_key").all();
-      db.prepare("UPDATE usage_events SET cost_usd=0, pricing_status='unknown' WHERE model='codex/gpt-test'").run();
-      const before = db.prepare(dashboardRecordsSql()).all();
-      expect(before).toEqual(expect.arrayContaining([
-        expect.objectContaining({ model: "gpt-test", processedTokens: 6000, unknownPricedTokens: 1500 }),
-        expect.objectContaining({ model: "other/gpt-test", processedTokens: 1500 }),
-        expect.objectContaining({ model: "group/smart-split", processedTokens: 1500 }),
-      ]));
-      expect(before).toHaveLength(5);
-      for (const provider of ["group", "cliproxy"]) {
-        expect(before).toEqual(expect.arrayContaining([
-          expect.objectContaining({ modelProviderId: provider, model: "codex/gpt-test", pricingStatus: "unknown" }),
-        ]));
-      }
-      state.rows = [];
-      await syncAgain();
-      expect(db.prepare(dashboardRecordsSql()).all()).toEqual(expect.arrayContaining([
-        expect.objectContaining({ model: "gpt-test", processedTokens: 6000, costUsd: 6, unknownPricedTokens: 0 }),
-      ]));
-      expect(db.prepare("SELECT event_key FROM usage_events ORDER BY event_key").all()).toEqual(keys);
-      state.rows = rows;
-      await syncAgain();
-      expect(db.prepare("SELECT SUM(processed_tokens) tokens FROM usage_events").get()).toEqual({ tokens: 12000 });
-      expect(db.prepare("SELECT event_key FROM usage_events ORDER BY event_key").all()).toEqual(keys);
-    } finally { db.close(); }
-  });
-
   afterEach(() => resetPricingCatalog());
   const totals = (db: Database) => db.prepare(`SELECT COUNT(*) count, SUM(processed_tokens) tokens,
     SUM(cost_usd) cost FROM usage_events`).get();
 
-  it("repairs verified Cursor history transactionally without weakening sync retention", async () => {
-    setPricingCatalog(catalog(1000), "cursor-repair-v1");
-    // SDK 49 includes 31 read + 11 write; a native hook contributes 20 uncached.
-    const old = piRow({ uncachedInputTokens: 69, cachedInputTokens: 91, cacheWriteTokens: 21, outputTokens: 8 });
-    const corrected = { ...old, uncachedInputTokens: 27 };
-    const state = { rows: [old, piRow({ project: "native-only" })], failureCount: 0 };
-    const { db, syncAgain } = await bootHarness(state, "cursor");
-    const records = (rows: Array<Record<string, unknown>>) => parseHostUsageAggregates(JSON.stringify(rows), "cursor", { machineId: "host-1", machineName: "Machine" });
-    const pair = { before: records([old])[0]!, after: records([corrected])[0]! };
-    const source = db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='cursor'").get() as { id: string };
-    const mappings = db.prepare("SELECT * FROM usage_event_sources ORDER BY event_key").all();
+  it.each([
+    ["pi", "cliproxy", "gpt-test-high"],
+    ["pi", "codebuddy", "gpt-test-ioa"],
+    ["dsh", "ollama-cloud", "gpt-test:0731-cloud"],
+  ])("keeps %s usage via %s priced on import, rescan and retained history", async (agent, route, model) => {
+    setPricingCatalog(catalog(1000), "route-v1");
+    const state = { rows: [piRow({ modelProviderId: route, model })], failureCount: 0 };
+    const { db, syncAgain } = await bootHarness(state, agent);
+    const dashboard = () => db.prepare(dashboardRecordsSql()).all();
     try {
-      state.rows = [corrected];
+      const expected = { modelProviderId: "openai", pricingStatus: "models-dev-alias", model,
+        costUsd: 1.5, processedTokens: 1500, unknownPricedTokens: 0 };
+      expect(dashboard()).toMatchObject([expected]);
       await syncAgain();
-      // The ordinary MAX merge cannot lower the old input: repair is explicit.
-      expect(totals(db)).toEqual({ count: 2, tokens: 1689, cost: 1.577 });
-      const missing = { before: { ...pair.before, eventKey: "missing" }, after: { ...pair.after, eventKey: "missing" } };
-      expect(() => repairCursorSdkBuckets(db, source.id, [pair, missing])).toThrow("changed");
-      expect(totals(db)).toEqual({ count: 2, tokens: 1689, cost: 1.577 });
-      expect(() => repairCursorSdkBuckets(db, source.id, [{ before: pair.before, after: { ...pair.after, machineId: "other" } }])).toThrow("Invalid");
-      expect(repairCursorSdkBuckets(db, source.id, [pair])).toBe(1);
-      expect(repairCursorSdkBuckets(db, source.id, [pair])).toBe(0);
-      expect(totals(db)).toEqual({ count: 2, tokens: 1647, cost: 1.535 });
-      expect(db.prepare("SELECT * FROM usage_event_sources ORDER BY event_key").all()).toEqual(mappings);
-      await syncAgain();
-      state.rows = [piRow({ uncachedInputTokens: 10, cachedInputTokens: 150, outputTokens: 1 })];
-      await syncAgain();
-      expect(db.prepare("SELECT uncached_input_tokens input FROM usage_events WHERE project='proj'").get()).toEqual({ input: 27 });
-      expect(() => repairCursorSdkBuckets(db, source.id, [pair])).toThrow("changed");
-      const retained = totals(db);
+      expect(dashboard()).toMatchObject([expected]);
       state.rows = [];
-      state.failureCount = 1;
+      setPricingCatalog(catalog(2000), "route-v2");
       await syncAgain();
-      expect(totals(db)).toEqual(retained);
+      expect(dashboard()).toMatchObject([{ ...expected, costUsd: 3 }]);
+      setPricingCatalog({ ...catalog(2000), xai: catalog(3000).openai }, "ambiguous");
+      await syncAgain();
+      expect(dashboard()).toMatchObject([{ modelProviderId: route, costUsd: 0, pricingStatus: "unknown", unknownPricedTokens: 1500 }]);
+      setPricingCatalog(catalog(1000), "route-v3");
+      await syncAgain();
+      expect(dashboard()).toMatchObject([expected]);
+    } finally { db.close(); }
+  });
+
+  it("learns a legacy row's original route on rescan without duplicating the event", async () => {
+    setPricingCatalog(catalog(1000), "legacy");
+    const row = piRow({ modelProviderId: "cliproxy", model: "gpt-test-high" });
+    const state = { rows: [row], failureCount: 0 };
+    const { db, syncAgain } = await bootHarness(state);
+    try {
+      db.exec("UPDATE usage_events SET reported_provider_id=NULL, pricing_status='unknown', cost_usd=0");
+      state.rows = [];
+      await syncAgain();
+      expect(totals(db)).toEqual({ count: 1, tokens: 1500, cost: 0 });
+      state.rows = [row];
+      await syncAgain();
+      expect(totals(db)).toEqual({ count: 1, tokens: 1500, cost: 1.5 });
+      expect(db.prepare("SELECT reported_provider_id FROM usage_events").get())
+        .toEqual({ reported_provider_id: "cliproxy" });
     } finally { db.close(); }
   });
 
@@ -2612,45 +2184,15 @@ describe("retained usage through the real sync path", () => {
     } finally { db.close(); }
   });
 
-  it.each([
-    { label: "default roots", piSessionRoots: "", expectedLegacyRoots: ["/home/user/.pi/agent/sessions", "/home/user/.bb/pi-bridge-sessions"] },
-    { label: "custom piSessionRoots", piSessionRoots: "/data/pi", expectedLegacyRoots: ["/home/user/.pi/agent/sessions", "/home/user/.bb/pi-bridge-sessions", "/data/pi"] },
-  ])("preserves the existing Pi source and missing history across the bridge-data root upgrade ($label)", async ({ piSessionRoots, expectedLegacyRoots }) => {
-    setPricingCatalog(catalog(1000), "pi-bridge-v1");
-    const state = { rows: [piRow({ project: "bridge-project" })], failureCount: 0, piSessionRoots };
-    const { db, syncAgain } = await bootHarness(state, "pi");
-    try {
-      const legacySourceId = createHash("sha256")
-        .update(["host-1", "pi", "host-json-scan-v1", ...expectedLegacyRoots].join("\0")).digest("hex");
-      expect(db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='pi'").all())
-        .toEqual([{ id: legacySourceId }]);
-      // Simulate a historical Pi event from a deleted log attached to the pre-upgrade source.
-      const historicalKey = "pi:host-1:2026-08-01:openai:gpt-test:deleted-log:estimate";
-      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model, cost_usd, cache_savings_usd,
-        processed_tokens, cached_input_tokens, cache_write_tokens, uncached_input_tokens, output_tokens, model_provider_id,
-        model_provider_name, logged_cost_usd, pricing_status, project)
-        VALUES (?, '2026-08-01T00:00:00Z', '2026-08-01', 'pi', 'Pi', 'gpt-test', 1.5, 0, 1500, 0, 0, 1000, 500, 'openai', 'OpenAI', NULL, 'models-dev-exact', 'deleted-log')`).run(historicalKey);
-      db.prepare("INSERT INTO usage_event_sources (event_key, source_id) VALUES (?, ?)").run(historicalKey, legacySourceId);
-
-      state.rows = [piRow({ project: "bridge-project-2" })];
-      await syncAgain();
-      expect(totals(db)).toEqual({ count: 3, tokens: 4500, cost: 4.5 });
-      expect(db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='pi'").all())
-        .toEqual([{ id: legacySourceId }]);
-      expect(db.prepare("SELECT DISTINCT source_id id FROM usage_event_sources").all()).toEqual([{ id: legacySourceId }]);
-    } finally { db.close(); }
-  });
-
   it("replaces inflated Codex buckets once on the first complete scan after the dedup fix", async () => {
     setPricingCatalog(catalog(1000), "codex-revision-v1");
-    const homeTag = codexHomeTag("/home/user/.codex");
-    const state = { rows: [piRow({ homeTag }), piRow({ homeTag, project: "copied-only" })], failureCount: 0 };
+    const state = { rows: [piRow(), piRow({ project: "copied-only" })], failureCount: 0 };
     const { db, syncAgain } = await bootHarness(state, "codex");
     try {
       // A database written before the fix has no revision on its Codex source.
       db.prepare("UPDATE usage_sources SET scan_revision=NULL").run();
       expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
-      state.rows = [piRow({ homeTag, uncachedInputTokens: 400, outputTokens: 100 })];
+      state.rows = [piRow({ uncachedInputTokens: 400, outputTokens: 100 })];
       state.failureCount = 1;
       await syncAgain();
       expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
@@ -2658,7 +2200,7 @@ describe("retained usage through the real sync path", () => {
       await syncAgain();
       // The reported bucket drops to the corrected value; the absent one is kept.
       expect(totals(db)).toEqual({ count: 2, tokens: 2000, cost: 2 });
-      state.rows = [piRow({ homeTag, uncachedInputTokens: 300, outputTokens: 100 })];
+      state.rows = [piRow({ uncachedInputTokens: 300, outputTokens: 100 })];
       await syncAgain();
       expect(totals(db)).toEqual({ count: 2, tokens: 2000, cost: 2 });
     } finally { db.close(); }
@@ -2667,7 +2209,7 @@ describe("retained usage through the real sync path", () => {
   it("replaces history attributed to an old configured Codex profile label", async () => {
     setPricingCatalog(catalog(1000), "codex-profile-rename-v1");
     const state = {
-      rows: [piRow({ account: "work" })], failureCount: 0,
+      rows: [piRow({ homeTag: codexHomeTag("/profiles/shared"), account: "work" })], failureCount: 0,
       codexProfileHomes: "work=/profiles/shared",
     };
     const { db, syncAgain } = await bootHarness(state, "codex");
@@ -2675,7 +2217,7 @@ describe("retained usage through the real sync path", () => {
       expect(db.prepare("SELECT provider_id providerId FROM usage_events").all())
         .toEqual([{ providerId: "codex-work" }]);
       state.codexProfileHomes = "personal=/profiles/shared";
-      state.rows = [piRow({ account: "personal" })];
+      state.rows = [piRow({ homeTag: codexHomeTag("/profiles/shared"), account: "personal" })];
       await syncAgain();
       expect(totals(db)).toEqual({ count: 1, tokens: 1500, cost: 1.5 });
       expect(db.prepare("SELECT provider_id providerId FROM usage_events").all())
@@ -2751,7 +2293,7 @@ describe("retained usage through the real sync path", () => {
     setPricingCatalog(catalog(1000), "codex-label-grant-v1");
     const state = {
       rows: [
-        piRow({ homeTag: codexHomeTag("/home/user/.codex"), project: "main" }),
+        piRow({ project: "main" }),
         piRow({ homeTag: codexHomeTag("/profiles/codex"), project: "extra" }),
       ],
       failureCount: 0, codexProfileHomes: "/profiles/codex",
@@ -2818,206 +2360,72 @@ describe("retained usage through the real sync path", () => {
     } finally { db.close(); }
   });
 
-  it("folds adopted unlabeled-era rows into the renamed profile's bucket", async () => {
-    setPricingCatalog(catalog(1000), "codex-upgrade-rename-v1");
-    const tag = codexHomeTag("/profiles/a");
-    const state = {
-      rows: [piRow({ account: "personal", homeTag: tag })],
-      failureCount: 0, codexProfileHomes: "personal=/profiles/a",
-    };
+  it("never merges independent history on matching dates, projects and models", async () => {
+    setPricingCatalog(catalog(1000), "codex-independent");
+    const state = { rows: [piRow()], failureCount: 0, codexProfileHomes: "/empty/codex" };
     const { db, syncAgain } = await bootHarness(state, "codex");
     try {
-      // A bucket written by the pre-tag build under a label that was renamed
-      // before the upgrade ran.
-      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
-          cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens,
-          uncached_input_tokens, output_tokens, model_provider_id, model_provider_name,
-          logged_cost_usd, pricing_status, project)
-        VALUES ('codex-work:host-1:${DAY}:openai:gpt-test:proj', '${DAY}T00:00:00.000Z', '${DAY}',
-          'codex-work', 'Codex (work)', 'gpt-test', 1.5, 0, 1500, 0, 0, 1000, 500, 'openai', 'OpenAI',
-          NULL, 'logged', 'proj')`).run();
-      db.prepare(`INSERT INTO usage_sources (source_id, machine_id, machine_name, provider_id,
-          root_reference, content_sha, last_seen_generation, last_success_at)
-        VALUES ('legacy-codex-src', 'host-1', 'Machine', 'codex', 'ref', 'sha', 'gen-0', 'now')`).run();
-      db.prepare(`INSERT INTO usage_event_sources (event_key, source_id)
-        VALUES ('codex-work:host-1:${DAY}:openai:gpt-test:proj', 'legacy-codex-src')`).run();
-
-      await syncAgain();
-      // The dead label's row folds into the sole tagged sibling for its
-      // bucket rather than surviving next to the renamed profile's rows.
-      expect(db.prepare("SELECT provider_id providerId, project FROM usage_events").all())
-        .toEqual([{ providerId: "codex-personal", project: "proj" }]);
-      expect(totals(db)).toEqual({ count: 1, tokens: 1500, cost: 1.5 });
-    } finally { db.close(); }
-  });
-
-  it("drops an unlabeled-era bucket already split across several tagged homes", async () => {
-    setPricingCatalog(catalog(1000), "codex-unsplittable-v1");
-    const main = codexHomeTag("/home/user/.codex");
-    const extra = codexHomeTag("/profiles/codex");
-    const state = {
-      rows: [
-        piRow({ homeTag: main }),
-        piRow({ homeTag: extra, uncachedInputTokens: 500, outputTokens: 500 }),
-      ],
-      failureCount: 0, codexProfileHomes: "/profiles/codex",
-      homes: [{ homeTag: main, account: "" }, { homeTag: extra, account: "" }],
-    };
-    const { db, syncAgain } = await bootHarness(state, "codex");
-    try {
-      // A combined pre-tag bucket adopted from a pre-attribution source for
-      // the same (machine, day, model, project): both tagged rows already
-      // carry its content, so keeping it would double count.
-      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
-          cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens,
-          uncached_input_tokens, output_tokens, model_provider_id, model_provider_name,
-          logged_cost_usd, pricing_status, project)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:proj', '${DAY}T00:00:00.000Z', '${DAY}',
-          'codex', 'Codex', 'gpt-test', 1.5, 0, 1500, 0, 0, 1000, 500, 'openai', 'OpenAI',
-          NULL, 'logged', 'proj')`).run();
-      db.prepare(`INSERT INTO usage_sources (source_id, machine_id, machine_name, provider_id,
-          root_reference, content_sha, last_seen_generation, last_success_at)
-        VALUES ('legacy-codex-src', 'host-1', 'Machine', 'codex', 'ref', 'sha', 'gen-0', 'now')`).run();
-      db.prepare(`INSERT INTO usage_event_sources (event_key, source_id)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:proj', 'legacy-codex-src')`).run();
-
-      await syncAgain();
-      expect(totals(db)).toEqual({ count: 2, tokens: 2500, cost: 2.5 });
-      expect(db.prepare("SELECT event_key k FROM usage_events WHERE event_key='codex:host-1:" + DAY + ":openai:gpt-test:proj'").all())
-        .toEqual([]);
-    } finally { db.close(); }
-  });
-
-  it("drops a retained stable-source bucket after two homes split its usage", async () => {
-    setPricingCatalog(catalog(1000), "codex-stable-split-v1");
-    const main = codexHomeTag("/home/user/.codex");
-    const extra = codexHomeTag("/profiles/codex");
-    const state = { rows: [
-      piRow({ homeTag: main }),
-      piRow({ homeTag: extra, uncachedInputTokens: 500, outputTokens: 500 }),
-    ], failureCount: 0, codexProfileHomes: "/profiles/codex",
-      homes: [{ homeTag: main, account: "" }, { homeTag: extra, account: "" }] };
-    const { db, syncAgain } = await bootHarness(state, "codex");
-    try {
-      const key = insertRetainedCodexBucket(db, "proj");
-      await syncAgain();
-      expect(totals(db)).toEqual({ count: 2, tokens: 2500, cost: 2.5 });
-      expect(db.prepare("SELECT event_key FROM usage_events WHERE event_key=?").all(key)).toEqual([]);
-    } finally { db.close(); }
-  });
-
-  it("keeps independent retained history when only one tagged sibling exists", async () => {
-    setPricingCatalog(catalog(1000), "codex-single-sibling-v1");
-    const extra = codexHomeTag("/profiles/codex");
-    const state = { rows: [piRow({ homeTag: extra, uncachedInputTokens: 500, outputTokens: 500 })],
-      failureCount: 0, codexProfileHomes: "/profiles/codex",
-      homes: [{ homeTag: codexHomeTag("/home/user/.codex"), account: "" }, { homeTag: extra, account: "" }] };
-    const { db, syncAgain } = await bootHarness(state, "codex");
-    try {
-      insertRetainedCodexBucket(db, "proj");
-      await syncAgain();
-      expect(totals(db)).toEqual({ count: 2, tokens: 2500, cost: 2.5 });
-    } finally { db.close(); }
-  });
-
-  it("reattributes a retained bucket whose project looks like a home tag", async () => {
-    setPricingCatalog(catalog(1000), "codex-hex-project-v1");
-    const project = "deadbeeff00d";
-    const state = { rows: [piRow({ project, homeTag: codexHomeTag("/home/user/.codex") })], failureCount: 0 };
-    const { db, syncAgain } = await bootHarness(state, "codex");
-    try {
-      const key = insertRetainedCodexBucket(db, project);
       await syncAgain();
       expect(totals(db)).toEqual({ count: 1, tokens: 1500, cost: 1.5 });
-      expect(db.prepare("SELECT event_key FROM usage_events WHERE event_key=?").all(key)).toEqual([]);
+      state.rows = ["a", "b"].map(account => piRow({ account, homeTag: codexHomeTag("/profiles/" + account) }));
+      await syncAgain();
+      await syncAgain();
+      expect(totals(db)).toEqual({ count: 3, tokens: 4500, cost: 4.5 });
     } finally { db.close(); }
   });
 
-  it("recomputes folded bucket totals from the merged columns", async () => {
-    setPricingCatalog(catalog(1000), "codex-fold-recompute-v1");
-    const main = codexHomeTag("/home/user/.codex");
-    const state = {
-      rows: [piRow({ homeTag: main, uncachedInputTokens: 900, outputTokens: 700 })],
-      failureCount: 0, homes: [{ homeTag: main, account: "" }],
-    };
+  it.each(["work:dev", "work🚀", "deadbeeff00d"])("upgrades an untagged %s profile only on a complete scan", async account => {
+    setPricingCatalog(catalog(1000), "codex-legacy");
+    const tag = codexHomeTag("/home/user/.codex-profiles/" + account);
+    const state = { rows: [piRow({ account }), piRow({ account, project: "gone" })], failureCount: 0,
+      homes: [] as Array<{ homeTag: string; legacyTag?: string; account: string }> };
     const { db, syncAgain } = await bootHarness(state, "codex");
     try {
-      // processed_tokens is deliberately inconsistent with the columns, as a
-      // row written by an older build could be; folding must recompute it
-      // from the merged components rather than taking MAX(processed_tokens).
-      // The merged bucket is also repriced on the folded totals: keeping the
-      // larger input cost (1.8) would understate the merged usage.
-      const sourceId = db.prepare("SELECT source_id id FROM usage_sources WHERE provider_id='codex'").get() as { id: string };
-      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
-          cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens,
-          uncached_input_tokens, output_tokens, model_provider_id, model_provider_name,
-          logged_cost_usd, pricing_status, project)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:proj', '${DAY}T00:00:00.000Z', '${DAY}',
-          'codex', 'Codex', 'gpt-test', 1.8, 0, 1800, 0, 0, 1000, 500, 'openai', 'OpenAI',
-          NULL, 'logged', 'proj')`).run();
-      db.prepare(`INSERT INTO usage_event_sources (event_key, source_id)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:proj', ?)`).run(sourceId.id);
-
+      db.prepare("UPDATE usage_sources SET scan_revision=NULL").run();
+      state.homes = [{ homeTag: tag, legacyTag: tag, account: "new" }];
+      state.rows = [piRow({ account: "new", homeTag: tag, uncachedInputTokens: 200 })];
+      state.failureCount = 1;
       await syncAgain();
-      expect(db.prepare("SELECT processed_tokens total, uncached_input_tokens in_, output_tokens out_, cost_usd cost FROM usage_events").get())
-        .toEqual({ total: 1700, in_: 1000, out_: 700, cost: 1.7 });
+      expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
+      state.failureCount = 0;
+      await syncAgain();
+      await syncAgain();
+      expect(totals(db)).toEqual({ count: 2, tokens: 2200, cost: 2.2 });
+      expect(db.prepare("SELECT DISTINCT provider_id id FROM usage_events").all()).toEqual([{ id: "codex-new" }]);
+    } finally { db.close(); }
+  });
+
+  it("rolls back profile changes when the new scan cannot be written", async () => {
+    const tag = codexHomeTag("/home/user/.codex-profiles/work");
+    const state = { rows: [piRow({ account: "work" })], failureCount: 0,
+      homes: [] as Array<{ homeTag: string; legacyTag?: string; account: string }> };
+    const { db, syncAgain } = await bootHarness(state, "codex");
+    try {
+      db.exec("CREATE TRIGGER abort_insert BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT, 'full'); END");
+      state.homes = [{ homeTag: tag, legacyTag: tag, account: "new" }];
+      state.rows = [piRow({ account: "new", homeTag: tag })];
+      await syncAgain();
+      expect(db.prepare("SELECT provider_id id FROM usage_events").all()).toEqual([{ id: "codex-work" }]);
+      db.exec("DROP TRIGGER abort_insert");
+      await syncAgain();
+      expect(db.prepare("SELECT provider_id id FROM usage_events").all()).toEqual([{ id: "codex-new" }]);
     } finally { db.close(); }
   });
 
   it("keeps swapped Codex labels on their own history", async () => {
     setPricingCatalog(catalog(1000), "codex-relabel-swap-v1");
     const state = {
-      rows: [piRow({ account: "work", project: "W" }), piRow({ account: "personal", project: "P" })],
+      rows: [piRow({ homeTag: codexHomeTag("/profiles/a"), account: "work", project: "W" }), piRow({ homeTag: codexHomeTag("/profiles/b"), account: "personal", project: "P" })],
       failureCount: 0, codexProfileHomes: "work=/profiles/a; personal=/profiles/b",
     };
     const { db, syncAgain } = await bootHarness(state, "codex");
     try {
       state.codexProfileHomes = "work=/profiles/b; personal=/profiles/a";
-      state.rows = [piRow({ account: "personal", project: "W" }), piRow({ account: "work", project: "P" })];
+      state.rows = [];
       await syncAgain();
       // Home a's history followed it to personal; home b's followed it to work.
       expect(db.prepare("SELECT provider_id providerId, project FROM usage_events ORDER BY provider_id").all())
         .toEqual([{ providerId: "codex-personal", project: "W" }, { providerId: "codex-work", project: "P" }]);
-    } finally { db.close(); }
-  });
-
-  it("adopts retained history from Codex sources written before attribution", async () => {
-    setPricingCatalog(catalog(1000), "codex-legacy-source-v1");
-    const state = { rows: [piRow()], failureCount: 0 };
-    const { db, syncAgain } = await bootHarness(state, "codex");
-    try {
-      // A source written by a build whose source id embedded the profile
-      // config: upgrading used to delete its retained history with the source.
-      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
-          cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens,
-          uncached_input_tokens, output_tokens, model_provider_id, model_provider_name,
-          logged_cost_usd, pricing_status, project)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:legacy-proj', '${DAY}T00:00:00.000Z', '${DAY}',
-          'codex', 'Codex', 'gpt-test', 1.5, 0, 1500, 0, 0, 1000, 500, 'openai', 'OpenAI',
-          NULL, 'logged', 'legacy-proj')`).run();
-      db.prepare(`INSERT INTO usage_sources (source_id, machine_id, machine_name, provider_id,
-          root_reference, content_sha, last_seen_generation, last_success_at)
-        VALUES ('legacy-codex-src', 'host-1', 'Machine', 'codex', 'ref', 'sha', 'gen-0', 'now')`).run();
-      db.prepare(`INSERT INTO usage_event_sources (event_key, source_id)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:legacy-proj', 'legacy-codex-src')`).run();
-      // A retained bucket whose freshly-emitted twin already carries the home
-      // tag folds into it (per-column MAX) once normalized instead of doubling.
-      db.prepare(`INSERT INTO usage_events (event_key, timestamp, day, provider_id, provider_name, model,
-          cost_usd, cache_savings_usd, processed_tokens, cached_input_tokens, cache_write_tokens,
-          uncached_input_tokens, output_tokens, model_provider_id, model_provider_name,
-          logged_cost_usd, pricing_status, project)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:proj', '${DAY}T00:00:00.000Z', '${DAY}',
-          'codex', 'Codex', 'gpt-test', 1.5, 0, 1200, 0, 0, 800, 400, 'openai', 'OpenAI',
-          NULL, 'logged', 'proj')`).run();
-      db.prepare(`INSERT INTO usage_event_sources (event_key, source_id)
-        VALUES ('codex:host-1:${DAY}:openai:gpt-test:proj', 'legacy-codex-src')`).run();
-
-      await syncAgain();
-      expect(db.prepare("SELECT provider_id providerId, project FROM usage_events ORDER BY project").all())
-        .toEqual([{ providerId: "codex", project: "legacy-proj" }, { providerId: "codex", project: "proj" }]);
-      expect(totals(db)).toEqual({ count: 2, tokens: 3000, cost: 3 });
-      expect(db.prepare("SELECT COUNT(*) count FROM usage_sources WHERE provider_id='codex'").get())
-        .toEqual({ count: 1 });
     } finally { db.close(); }
   });
 

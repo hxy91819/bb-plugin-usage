@@ -13,8 +13,9 @@ assert.equal(execFileSync("git", ["cat-file", "-t", tag], { encoding: "utf8" }).
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
 assert.ok(tag.startsWith(`fork-v${manifest.version}-`), "Tag must name the upstream package version");
 const serverMeta = JSON.parse(readFileSync("dist/server.meta.json", "utf8"));
+const hostMeta = JSON.parse(readFileSync("dist/host.meta.json", "utf8"));
 const appMeta = JSON.parse(readFileSync("dist/app.meta.json", "utf8"));
-for (const meta of [serverMeta, appMeta]) {
+for (const meta of [serverMeta, hostMeta, appMeta]) {
   assert.equal(meta.pluginId, "usage");
   assert.equal(meta.pluginVersion, manifest.version);
   assert.equal(meta.sdkVersion, serverMeta.sdkVersion);
@@ -27,24 +28,26 @@ try {
   const root = join(temporary, "bb-plugin-usage");
   mkdirSync(root);
   mkdirSync(join(root, "dist"));
-  for (const file of ["server.js", "server.meta.json", "app.js", "app.css", "app.meta.json", "package.json"]) {
+  for (const file of ["server.js", "server.meta.json", "host.js", "host.meta.json", "app.js", "app.css", "app.meta.json", "package.json"]) {
     cpSync(join("dist", file), join(root, "dist", file));
   }
   mkdirSync(join(root, "assets"));
-  for (const file of ["server.js", "app.js", "app.css"]) {
+  for (const file of ["server.js", "host.js", "app.js", "app.css"]) {
     cpSync(join("dist", file), join(root, "assets", file));
   }
   // Path installs rewrap the compiled JS with BB's own toolchain. The CSS
   // import preserves the original styles without installing source dependencies.
   writeFileSync(join(root, "server.js"), 'export { default } from "./assets/server.js";\nexport * from "./assets/server.js";\n');
+  writeFileSync(join(root, "host.js"), 'export { default } from "./assets/host.js";\nexport * from "./assets/host.js";\n');
   writeFileSync(join(root, "app.js"), 'import "./assets/app.css";\nexport { default } from "./assets/app.js";\n');
   writeFileSync(join(root, "package.json"), JSON.stringify({
     name: manifest.name, version: manifest.version, type: "module",
     engines: manifest.engines,
-    bb: { ...manifest.bb, server: "./server.js", app: "./app.js" },
+    bb: { ...manifest.bb, server: "./server.js", host: "./host.js", app: "./app.js" },
   }, null, 2) + "\n");
   for (const file of ["LICENSE", "README.md"]) cpSync(file, join(root, file));
   cpSync("docs", join(root, "docs"), { recursive: true });
+  if (existsSync("skills")) cpSync("skills", join(root, "skills"), { recursive: true });
   if (existsSync("locales")) cpSync("locales", join(root, "locales"), { recursive: true });
   mkdirSync(join(root, "scripts"));
   cpSync("scripts/cursor-usage-hook.mjs", join(root, "scripts/cursor-usage-hook.mjs"));

@@ -3,15 +3,63 @@
   "aggregate": {
     "branch": "local/aggregate",
     "upstreamRef": "upstream/main",
-    "lastIntegratedUpstreamCommit": "bef704c1129425936e72b8db2e7b436990f39c68",
+    "lastIntegratedUpstreamCommit": "c4905a4c6466283113c39b56930a5212a0b75e1d",
     "stableTagPattern": null
   },
   "features": [
     {
+      "branch": "fix/vitest-worktree-exclude",
+      "lastPackaged": {
+        "sourceCommit": "680ea784518529968da0881719bf945b01682617",
+        "aggregateCommit": "296aa22"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/local-currency-offline-test",
+      "lastPackaged": {
+        "sourceCommit": "922e0ecc33704b8afba307592f8ddfc1a13968c6",
+        "aggregateCommit": "f8b9433"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/dsh-v4-sessions",
+      "lastPackaged": {
+        "sourceCommit": "f2a39592147733597ce29b16b09f2fe9b5458647",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "feature/antigravity-usage",
+      "lastPackaged": {
+        "sourceCommit": "40e399baa2e914298329d4afb26f497b4d159b8e",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/pi-provider-bridge-sessions",
+      "lastPackaged": {
+        "sourceCommit": "220ed541e324e12a0f0fcdea76c597870070102f",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
+      "branch": "fix/codex-routing-model-prefix",
+      "lastPackaged": {
+        "sourceCommit": "b99dc0583d61441c0b4e2f35ce5904526fd1f155",
+        "aggregateCommit": "a2e2b2c"
+      },
+      "upstreamIssues": []
+    },
+    {
       "branch": "feature/additional-agent-usage",
       "lastPackaged": {
         "sourceCommit": "4a7fc7257e194b4e84cce13994b425ab1260722a",
-        "aggregateCommit": "24f6a98470f4d4d4995211657c7bccf7da6cc204"
+        "aggregateCommit": "a2e2b2c"
       },
       "upstreamIssues": [
         {
@@ -27,88 +75,24 @@
       ]
     },
     {
-      "branch": "feature/codex-profile-sessions",
+      "branch": "fix/cursor-sdk-token-accounting",
       "lastPackaged": {
-        "sourceCommit": "f2fa0eb2bb322d6d0ab62b1b61f663e2df98a3c5",
-        "aggregateCommit": "a57b8dd8bfb2ca4321986c91a1f783c37865ca7d"
+        "sourceCommit": "f3f3718a050303df0674c66525c3bc3626842e29",
+        "aggregateCommit": "a2e2b2c"
       },
       "upstreamIssues": [
         {
           "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 44,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/44"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 81,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/81"
+          "number": 86,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/86"
         }
       ]
-    },
-    {
-      "branch": "fix/codebuddy-dsh-pricing",
-      "lastPackaged": {
-        "sourceCommit": "6b9666ba2ac43bbf55e2726318e47ff95c9612d7",
-        "aggregateCommit": "6a730bbd8865be971bfcb1f84300a19a140cae5a"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 70,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/70"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 79,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/79"
-        }
-      ]
-    },
-    {
-      "branch": "fix/stacked-chart-boundaries",
-      "lastPackaged": {
-        "sourceCommit": "92cb456872e325ae737b0eb5da72d3406b09a73d",
-        "aggregateCommit": "49440c33ba63d24c364f12396c0ecb00decb6246"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 71,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/71"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 77,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/77"
-        }
-      ],
-      "note": "Superseded by feature/daily-stacked-bars: the smoothed area chart it styled was replaced by per-day stacked bars."
-    },
-    {
-      "branch": "feature/breakdown-share-donut",
-      "lastPackaged": {
-        "sourceCommit": "87ca1cc606b85821d243b790ebbb6049f61496cf",
-        "aggregateCommit": "c5c4a5180f148b9c148f304ba51c111d0bb2413c"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 73,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/73"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 76,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/76"
-        }
-      ],
-      "note": "Removed by refactor/remove-breakdown-donut; breakdown table renders full width without the donut chart."
     },
     {
       "branch": "feature/amp-provider-usage",
       "lastPackaged": {
         "sourceCommit": "f4a047fb6b2d4d4eda5ec494267db2667efb6c04",
-        "aggregateCommit": "596c6e79ed78a96a8c2a5d26fc21e9433be53e91"
+        "aggregateCommit": "a2e2b2c"
       },
       "upstreamIssues": [
         {
@@ -124,29 +108,10 @@
       ]
     },
     {
-      "branch": "feature/daily-stacked-bars",
-      "lastPackaged": {
-        "sourceCommit": "ad45cefbc058287dc016fa9d4bd22b65e865a839",
-        "aggregateCommit": "35b9302c200fdfcc08e2a44acbaddc3a5e160992"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 82,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/issues/82"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 83,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/83"
-        }
-      ]
-    },
-    {
       "branch": "fix/amp-initial-machine-latest",
       "lastPackaged": {
         "sourceCommit": "d00dda353d8672c0fb2cb0a6c987d4fa0eb2aff8",
-        "aggregateCommit": "9236b3f736bcedbbe9bbff84afd7e9c17ba617e3"
+        "aggregateCommit": "a2e2b2c"
       },
       "upstreamIssues": [
         {
@@ -155,118 +120,12 @@
           "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87"
         }
       ]
-    },
-    {
-      "branch": "fix/amp-local-default",
-      "lastPackaged": {
-        "sourceCommit": "d00dda353d8672c0fb2cb0a6c987d4fa0eb2aff8",
-        "aggregateCommit": "9236b3f736bcedbbe9bbff84afd7e9c17ba617e3"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 87,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/87"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 88,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/88"
-        }
-      ]
-    },
-    {
-      "branch": "fix/usage-skeleton-bars",
-      "lastPackaged": {
-        "sourceCommit": "8944f5953d666dd9037423c424a6767cbfd4f2f4",
-        "aggregateCommit": "35b9302c200fdfcc08e2a44acbaddc3a5e160992"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 83,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/83"
-        },
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 89,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/89"
-        }
-      ]
-    },
-    {
-      "branch": "fix/cursor-sdk-token-accounting",
-      "lastPackaged": {
-        "sourceCommit": "f3f3718a050303df0674c66525c3bc3626842e29",
-        "aggregateCommit": "1766383ba0094759b27d4402c073f1d1e33c6e21"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 86,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/86"
-        }
-      ]
-    },
-    {
-      "branch": "fix/dsh-v4-sessions",
-      "lastPackaged": {
-        "sourceCommit": "f2a39592147733597ce29b16b09f2fe9b5458647",
-        "aggregateCommit": "4b382b89f48d46f16af98e3191fdf33be1d8498a"
-      },
-      "upstreamIssues": []
-    },
-    {
-      "branch": "feature/usage-trends",
-      "lastPackaged": {
-        "sourceCommit": "42655b9f17cd8d58015883fcbb3a6cdba25f630b",
-        "aggregateCommit": "6eda09ec7d3ef911fbd114fae84c198dbbf7f621"
-      },
-      "upstreamIssues": []
-    },
-    {
-      "branch": "fix/codex-routing-model-prefix",
-      "lastPackaged": {
-        "sourceCommit": "b99dc0583d61441c0b4e2f35ce5904526fd1f155",
-        "aggregateCommit": "b703300c8a870c61dfde8b0088a755c7452ae113"
-      },
-      "upstreamIssues": []
-    },
-    {
-      "branch": "fix/hono-4.13.16",
-      "lastPackaged": {
-        "sourceCommit": "9c6e5a4ef51803d365eb6d957613f8a51566bbff",
-        "aggregateCommit": "53981291907afe215154d729fcf415c04215efd8"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 96,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/96"
-        }
-      ]
-    },
-    {
-      "branch": "fix/local-currency-offline-test",
-      "lastPackaged": {
-        "sourceCommit": "922e0ecc33704b8afba307592f8ddfc1a13968c6",
-        "aggregateCommit": "d72b67ce9460741f63e8bced2c635e4664ba73e5"
-      },
-      "upstreamIssues": []
-    },
-    {
-      "branch": "feature/antigravity-usage",
-      "lastPackaged": {
-        "sourceCommit": "40e399baa2e914298329d4afb26f497b4d159b8e",
-        "aggregateCommit": "b9660167432c3b1a566be5902aa9bc844dfc528a"
-      },
-      "upstreamIssues": []
     },
     {
       "branch": "feature/usage-area-chart",
       "lastPackaged": {
         "sourceCommit": "d7a6f20a3505101c226fc531cafebfdfe9467fca",
-        "aggregateCommit": "42f87443b2798610c6e6564ac756344bda03e32b"
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     },
@@ -274,7 +133,7 @@
       "branch": "feature/usage-area-smoothing",
       "lastPackaged": {
         "sourceCommit": "a4fa948c9b4b9d754a67b9c615d90067e89ad395",
-        "aggregateCommit": "2eeabe950edb92330f39ff76895e606becb6d527"
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     },
@@ -282,7 +141,7 @@
       "branch": "feature/usage-agent-model-details",
       "lastPackaged": {
         "sourceCommit": "23dd19aee9349e25b81e244c54c9e4664f81d991",
-        "aggregateCommit": "e70597d9a7790ceabc98813e4b4c3d5e66c38252"
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     },
@@ -290,73 +149,15 @@
       "branch": "feature/usage-date-axis",
       "lastPackaged": {
         "sourceCommit": "5843498cc439057ee8e00be9fe7a801c6e427998",
-        "aggregateCommit": "9f63f7bc7e69b7415bebdb8806503724e54a52f3"
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     },
     {
-      "branch": "fix/semver-7.8.6",
+      "branch": "feature/usage-trends",
       "lastPackaged": {
-        "sourceCommit": "4f5b4a5cf728975b7ca83bb69a4a4d6c7be10786",
-        "aggregateCommit": "f49ad08896056dc84696b6fe8bc38c92c3557176"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 105,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/105"
-        }
-      ]
-    },
-    {
-      "branch": "fix/pi-provider-bridge-sessions",
-      "lastPackaged": {
-        "sourceCommit": "220ed541e324e12a0f0fcdea76c597870070102f",
-        "aggregateCommit": "ac9b2957ba5e99b705147e132f4a1940e1c768e2"
-      },
-      "upstreamIssues": []
-    },
-    {
-      "branch": "fix/vite-7.3.8",
-      "lastPackaged": {
-        "sourceCommit": "cfcac1c190ad791c18cbfaf39e6b1b27d430b482",
-        "aggregateCommit": "1ec0d33b5de565c91801fb83cde4a5e57616570e"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 106,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/106"
-        }
-      ]
-    },
-    {
-      "branch": "fix/vitest-worktree-exclude",
-      "lastPackaged": {
-        "sourceCommit": "680ea784518529968da0881719bf945b01682617",
-        "aggregateCommit": "525bfecbc32a685c6d66a838f93ebed57d661ccd"
-      },
-      "upstreamIssues": []
-    },
-    {
-      "branch": "fix/hono-4.13.26",
-      "lastPackaged": {
-        "sourceCommit": "549db93563295a897a51d10a0d90b22d570f2ccd",
-        "aggregateCommit": "40f74e1d276afddf82163efcaa075231eec93d12"
-      },
-      "upstreamIssues": [
-        {
-          "repository": "MayankBansal12/bb-plugin-usage",
-          "number": 107,
-          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/107"
-        }
-      ]
-    },
-    {
-      "branch": "feature/i18n",
-      "lastPackaged": {
-        "sourceCommit": "585a0cdbcb4b5d25e4a8f99bb0d926dd11adfe3d",
-        "aggregateCommit": "d3f207e6c4d53fa9860b0108d0db9d10d2da813f"
+        "sourceCommit": "42655b9f17cd8d58015883fcbb3a6cdba25f630b",
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     },
@@ -364,15 +165,15 @@
       "branch": "feature/bb-provider-icons",
       "lastPackaged": {
         "sourceCommit": "1414d3ef30c361bee223c14ed85a29c0c445a196",
-        "aggregateCommit": "5819de31638b417e8abcf5e2c408857069b09d32"
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     },
     {
-      "branch": "refactor/remove-breakdown-donut",
+      "branch": "feature/i18n",
       "lastPackaged": {
-        "sourceCommit": "2a569a176ff6d6ee2a733db787b2db6692b0065b",
-        "aggregateCommit": "d2f10222373f7819c35f91f3aa825267c88bce30"
+        "sourceCommit": "585a0cdbcb4b5d25e4a8f99bb0d926dd11adfe3d",
+        "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
     }

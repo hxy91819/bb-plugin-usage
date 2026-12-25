@@ -14,14 +14,18 @@ type CatalogModel = { id: string; cost?: ModelCost };
 export type CatalogProvider = { id?: string; name?: string; models: Record<string, CatalogModel> };
 const catalog = providers as unknown as Record<string, CatalogProvider>;
 
+const pricingCache = new Map<string, PricingResult>();
+
 let activeCatalog: { revision: string; providers: Record<string, CatalogProvider> } | null = null;
 
 export function setPricingCatalog(providers: Record<string, CatalogProvider>, revision: string) {
   activeCatalog = { revision, providers };
+  pricingCache.clear();
 }
 
 export function resetPricingCatalog() {
   activeCatalog = null;
+  pricingCache.clear();
 }
 
 function activeProviders() {
@@ -45,6 +49,7 @@ const builtinPrices: Record<string, { name?: string; models: Record<string, Pric
   amp: { name: "Amp", models: {} },
   deepseek: {
     name: "DeepSeek",
+    // Off-peak estimate only. Daily totals cannot distinguish peak hours.
     // https://api-docs.deepseek.com/quick_start/pricing
     models: { "deepseek-v4.1-flash": { input: 0.15, cached: 0.003, cacheWrite: 0.15, output: 0.6 } },
   },
@@ -84,7 +89,7 @@ export function pricingVersion() {
 
 export function normalizeProviderId(providerId: string) {
   const normalized = providerId.trim().toLowerCase().replace(/_/g, "-");
-  return providerAliases[normalized] ?? (normalized || "unknown");
+  return Object.hasOwn(providerAliases, normalized) ? providerAliases[normalized]! : (normalized || "unknown");
 }
 
 function normalizedModelIds(providerId: string, model: string) {
@@ -128,10 +133,8 @@ function matchWithinProvider(providerId: string, provider: CatalogProvider, mode
   return price ? { modelProviderId: providerId, modelProviderName: providerName(providerId, provider), price, status: "models-dev-alias" } : null;
 }
 
-// First-party vendors tried in order for rows whose provider is missing from
-// the catalog — typically a proxy gateway such as cliproxy reporting bare model
-// names. The first vendor pricing a model variant wins, so canonical vendors
-// outrank reseller mirrors of the same model.
+// Prefer a single first-party match over reseller mirrors. Check the most
+// specific model name across all vendors before trying a shorter variant.
 const firstPartyProviders = [
   "openai", "anthropic", "google", "google-vertex", "deepseek", "xai",
   "zai", "zhipuai", "alibaba", "meta", "kimi-for-coding", "moonshotai",
@@ -147,10 +150,10 @@ const proxyDecorationPatterns = [/-expires-on-.+$/, /-(?:low|medium|high|xhigh|m
 // These routing labels identify the model but append a transport-only suffix
 // and do not publish their own base rate. Only this restricted set may use the
 // underlying model's public price.
-const routedProviderDecorations: Record<string, RegExp[]> = {
-  codebuddy: [/-ioa$/],
-  "ollama-cloud": [/:[a-z0-9._-]+-cloud$/],
-};
+const routedProviderDecorations = new Map([
+  ["codebuddy", /-ioa$/],
+  ["ollama-cloud", /:[a-z0-9._-]+-cloud$/],
+]);
 
 function proxyModelIds(providerId: string, model: string) {
   const seen = new Set<string>();
@@ -161,18 +164,12 @@ function proxyModelIds(providerId: string, model: string) {
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     modelIds.push(candidate);
-    for (const pattern of [...proxyDecorationPatterns, ...(routedProviderDecorations[providerId] ?? [])]) {
+    for (const pattern of proxyDecorationPatterns) {
       const stripped = candidate.replace(pattern, "");
       if (stripped && stripped !== candidate) queue.push(stripped);
     }
   }
   return modelIds;
-}
-
-function hasRoutedProviderDecoration(providerId: string, model: string) {
-  const modelIds = normalizedModelIds(providerId, model);
-  return (routedProviderDecorations[providerId] ?? []).some((pattern) =>
-    modelIds.some((modelId) => pattern.test(modelId)));
 }
 
 // "No vendor matched" falls through to the catalog pass, but "more than one
@@ -195,7 +192,7 @@ function matchViaFirstParty(modelIds: string[]): PricingResult | typeof AMBIGUOU
         }
       }
       const builtin = builtinPrices[vendorId];
-      const price = builtin?.models[modelId];
+      const price = builtin && Object.hasOwn(builtin.models, modelId) ? builtin.models[modelId] : undefined;
       if (price) matches.push({ modelProviderId: vendorId, modelProviderName: builtin.name ?? providerName(vendorId), price: { ...price }, status: "models-dev-alias" });
     }
     if (matches.length > 0) return matches.length === 1 ? matches[0]! : AMBIGUOUS;
@@ -216,40 +213,69 @@ function uniqueCatalogMatch(modelIds: string[]): PricingResult | null {
   return null;
 }
 
+// Only these reported builds use the upstream API rate. Arbitrary suffixes
+// like "-mini" can identify separately priced models.
+const qwen4Builds = new Set([
+  "dealignai-qwen4-35b-a3b",
+  "qwen4-35b-a3b-dealignai",
+  "qwen4-35b-a3b-unbound",
+  "qwen4-35b-a3b-custom-qwen4-35b-abliterated",
+]);
+
 export function resolvePricing(rawProviderId: string, model: string): PricingResult {
+  const key = JSON.stringify([rawProviderId, model]);
+  const cached = pricingCache.get(key);
+  if (cached) return cached;
+  let result = lookupPricing(rawProviderId, model);
+  if (result.status === "unknown" && qwen4Builds.has(model.trim().toLowerCase())) {
+    const { alibaba, local } = activeProviders();
+    if (alibaba && (result.modelProviderId === "alibaba" || (result.modelProviderId === "local" && !local))) {
+      const base = matchWithinProvider("alibaba", alibaba, "qwen4-35b-a3b");
+      if (base) result = { ...base, status: "models-dev-alias" };
+    }
+  }
+  // Bound memory even when adapters report many distinct or unknown models.
+  if (pricingCache.size >= 1000) pricingCache.delete(pricingCache.keys().next().value!);
+  pricingCache.set(key, result);
+  return result;
+}
+
+function lookupPricing(rawProviderId: string, model: string): PricingResult {
   const modelProviderId = normalizeProviderId(rawProviderId);
   if (modelProviderId === "openai") {
     model = model.trim().replace(/^(?:openai\/)?codex\/(gpt-[^/]+)$/i, (_match, id: string) => id.toLowerCase());
   }
-  const provider = activeProviders()[modelProviderId];
+  const providers = activeProviders();
+  const provider = Object.hasOwn(providers, modelProviderId) ? providers[modelProviderId] : undefined;
   if (provider) {
     const match = matchWithinProvider(modelProviderId, provider, model);
     if (match) return match;
   }
 
-  const builtinProvider = builtinPrices[modelProviderId];
-  if (builtinProvider) {
+  const pinned = Object.hasOwn(builtinPrices, modelProviderId) ? builtinPrices[modelProviderId] : undefined;
+  const modelId = model.trim().toLowerCase();
+  if (pinned) {
     for (const candidateId of proxyModelIds(modelProviderId, model)) {
-      const match = builtinProvider.models[candidateId];
-      if (match) {
+      const builtin = Object.hasOwn(pinned.models, candidateId) ? pinned.models[candidateId] : undefined;
+      if (builtin) {
         return {
           modelProviderId,
-          modelProviderName: providerName(modelProviderId, provider) || builtinProvider.name!,
-          price: { ...match },
-          status: candidateId === model.trim().toLowerCase() ? "models-dev-exact" : "models-dev-alias",
+          modelProviderName: providerName(modelProviderId, provider) || pinned.name!,
+          price: { ...builtin },
+          status: candidateId === modelId ? "models-dev-exact" : "models-dev-alias",
         };
       }
     }
   }
 
-  // Explicit providers must never inherit a different vendor's rates, except
-  // for the transparent routing labels declared above.
-  if (provider || builtinPrices[modelProviderId]) {
-    if (hasRoutedProviderDecoration(modelProviderId, model)) {
-      const modelIds = proxyModelIds(modelProviderId, model);
-      const firstParty = matchViaFirstParty(modelIds);
-      const inferred = firstParty === AMBIGUOUS ? null : (firstParty ?? uniqueCatalogMatch(modelIds));
-      if (inferred) return inferred;
+  // A missing route in a catalog snapshot must not turn it into an unrestricted
+  // proxy. Strip only its transport suffix, never a possible model variant.
+  const suffix = routedProviderDecorations.get(modelProviderId);
+  if (suffix || provider || pinned) {
+    if (suffix && suffix.test(modelId)) {
+      const base = normalizedModelIds(modelProviderId, modelId).at(-1)!.replace(suffix, "");
+      const match = base && matchViaFirstParty([base]);
+      if (match && match !== AMBIGUOUS) return match;
     }
     return { modelProviderId, modelProviderName: providerName(modelProviderId, provider), price: null, status: "unknown" };
   }
@@ -275,5 +301,6 @@ export function resolvePricing(rawProviderId: string, model: string): PricingRes
 }
 
 export function priceFor(providerId: string, model: string): Price | null {
-  return resolvePricing(providerId, model).price;
+  const price = resolvePricing(providerId, model).price;
+  return price ? { ...price } : null;
 }

@@ -27,7 +27,11 @@
     },
     "codexProfileHomes": {
       "label": "额外 Codex 配置账号目录",
-      "description": "可选，使用分号分隔的额外 Codex 账号 CODEX_HOME 目录，格式为 name=path 或纯路径（目录名将作为账号标签）。默认始终扫描 ~/.codex、~/.codex-profiles/* 和 ~/.codex-*。"
+      "description": "使用分号分隔账号，例如 Work=~/work-codex; Personal=~/personal-codex。纯路径将使用其目录名作为标签。额外 Codex 目录仍归入 Codex 分组。"
+    },
+    "discoverCodexSiblings": {
+      "label": "自动发现同级 Codex 配置目录",
+      "description": "将 ~/.codex-* 目录作为独立账号扫描。若这些目录存放的是备份请保持关闭。已命名的配置目录与 ~/.codex-profiles/* 会独立扫描。"
     }
   }
 }

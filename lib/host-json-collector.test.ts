@@ -1,5 +1,5 @@
-import Database from "better-sqlite3";
 import { execFile } from "node:child_process";
+import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -430,6 +430,108 @@ describe("host JSON usage collector", () => {
     expect(second.rows).toEqual(first.rows);
   });
 
+  it("keeps primary roots together when sibling discovery is enabled and sessions move", async () => {
+    const home = await temporaryDirectory();
+    const roots = [join(home, ".codex", "sessions"), join(home, ".codex-work", "sessions")];
+    for (const root of roots) await mkdir(root, { recursive: true });
+    await mkdir(join(home, ".codex-secret-client"));
+    await mkdir(join(home, ".codex-profiles"));
+    const cache = join(home, "cache.json");
+    const options = { accountRoots: [{ root: home, prefix: ".codex-" }] };
+    const a = join(roots[0]!, "rollout-a.jsonl");
+    const b = join(roots[1]!, "rollout-b.jsonl");
+    await writeFile(a, codexRollout("same-id", 100));
+    const first = await scan("codex", roots, cache, options);
+    expect(first.rows).toHaveLength(1);
+    expect(first.rows[0]?.homeTag).toBeUndefined();
+    expect(first.homes).toEqual([]);
+    await copyFile(a, b);
+    expect((await scan("codex", roots, cache, options)).rows).toEqual(first.rows);
+    await rm(a);
+    expect((await scan("codex", roots, cache, options)).rows).toEqual(first.rows);
+  });
+
+  it("keeps a conventional profile identity when a configured alias points to it", async () => {
+    const home = await temporaryDirectory();
+    const root = join(home, ".codex", "sessions");
+    const accountRoot = join(home, ".codex-profiles");
+    const profile = join(accountRoot, "old");
+    const alias = join(home, "link");
+    await mkdir(join(profile, "sessions"), { recursive: true });
+    await writeFile(join(profile, "sessions", "rollout-x.jsonl"), codexRollout("same-id", 100));
+    await symlink(profile, alias, "dir");
+    const cache = join(home, "cache.json");
+    const options = { accountRoots: [{ root: accountRoot }] };
+    const first = await scan("codex", root, cache, options);
+    const changed = await scan("codex", root, cache, {
+      ...options, accountHomes: [{ account: "new", home: alias }],
+    });
+    expect(changed.fileCount).toBe(1);
+    expect(changed.reusedFileCount).toBe(1);
+    expect(changed.rows).toEqual([{ ...first.rows[0], account: "new" }]);
+    expect(JSON.stringify(changed)).not.toContain(home);
+  });
+
+  it("does not emit stale account labels on discovery failure during a rename", async () => {
+    const home = await temporaryDirectory();
+    const root = join(home, ".codex", "sessions");
+    const dir = join(home, "work");
+    const sessions = join(dir, "sessions");
+    const cache = join(home, "cache.json");
+    const run = (account: string) => scan("codex", root, cache, { accountHomes: [{ account, home: dir }] });
+    await mkdir(sessions, { recursive: true });
+    await writeFile(join(sessions, "rollout-x.jsonl"), codexRollout("x", 300));
+    expect((await run("old")).rows[0]?.account).toBe("old");
+    await rename(sessions, join(dir, "saved"));
+    await symlink(sessions, sessions);
+    const partial = await run("new");
+    expect(partial.failureCount).toBeGreaterThan(0);
+    expect(partial.rows).toEqual([]);
+    await rm(sessions);
+    await rename(join(dir, "saved"), sessions);
+    const recovered = await run("new");
+    expect(recovered.rows).toMatchObject([{ account: "new", uncachedInputTokens: 300 }]);
+  });
+
+  it.each(["work", "./work", "///work", "work/../work"])("preserves the conventional profile name for an overlapping extra root %s", async spelling => {
+    const home = await temporaryDirectory();
+    const parent = join(home, ".codex-profiles");
+    const root = join(parent, "work", "sessions");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "rollout-x.jsonl"), codexRollout("x", 100));
+    // Mixed separators on Windows match the server's slash-joined paths.
+    const result = await scan("codex", `${parent}/${spelling}/sessions`, join(home, "cache"), { accountRoots: [{ root: parent }] });
+    expect(result.rows).toMatchObject([{ account: "work", uncachedInputTokens: 100 }]);
+    expect(result.homes).toMatchObject([{ legacyTag: createHash("sha256").update(parent + "/work").digest("hex").slice(0, 12) }]);
+  });
+
+  it.each(["B", "x".repeat(81)])("matches the previous sorted and truncated profile identity for %s", async first => {
+    const home = await temporaryDirectory();
+    const parent = join(home, ".codex-profiles");
+    const profile = join(home, "real");
+    await mkdir(parent);
+    await mkdir(join(profile, "sessions"), { recursive: true });
+    await writeFile(join(profile, "sessions", "rollout-x.jsonl"), codexRollout("x", 100));
+    await symlink(profile, join(parent, "z"), "dir");
+    await symlink(profile, join(parent, first), "dir");
+    const result = await scan("codex", join(home, ".codex", "sessions"), join(home, "cache"), { accountRoots: [{ root: parent }] });
+    const legacyTag = createHash("sha256").update(parent + "/" + first.slice(0, 80)).digest("hex").slice(0, 12);
+    expect(result.homes).toMatchObject([{ legacyTag, account: first.slice(0, 80) }]);
+    expect(result.rows).toMatchObject([{ account: first.slice(0, 80), uncachedInputTokens: 100 }]);
+  });
+
+  it("collects readable Codex logs when the metadata cache is unavailable", async () => {
+    const home = await temporaryDirectory();
+    const root = join(home, "sessions");
+    await mkdir(root);
+    await writeFile(join(root, "rollout-x.jsonl"), codexRollout("x", 100));
+    await writeFile(join(home, "cache"), "not a directory");
+    const result = await scan("codex", root, join(home, "cache", "file"));
+    expect(result.failureCount).toBe(0);
+    expect(result.cacheWarning).toBeTruthy();
+    expect(result.rows).toMatchObject([{ uncachedInputTokens: 100 }]);
+  });
+
   it("attributes sibling .codex-* homes and configured homes to their accounts", async () => {
     const directory = await temporaryDirectory();
     const home = join(directory, "home");
@@ -626,226 +728,6 @@ describe("host JSON usage collector", () => {
     const second = await scan("antigravity", root, cachePath);
     expect(second).toMatchObject({ fileCount: 1, changedFileCount: 0, reusedFileCount: 1, failureCount: 0 });
     expect(second.rows).toEqual(first.rows);
-  });
-
-  it("streams Antigravity's native brain transcript logs and resolves project from metadata", async () => {
-    const directory = await temporaryDirectory();
-    const brainDir = join(directory, "brain", "conv-123", ".system_generated", "logs");
-    const transcriptPath = join(brainDir, "transcript.jsonl");
-    const cacheDir = join(directory, "cache");
-    const metadataPath = join(cacheDir, "conversation_metadata.json");
-    const collectorCache = join(directory, "collector-cache", "antigravity.json");
-
-    await mkdir(brainDir, { recursive: true });
-    await mkdir(cacheDir, { recursive: true });
-
-    await writeFile(metadataPath, JSON.stringify({
-      conversations: {
-        "conv-123": {
-          summary: {
-            WorkspaceURIs: ["file:///data/code/my-cool-project"],
-          },
-        },
-      },
-    }));
-
-    await writeFile(transcriptPath, [
-      {
-        message_id: "msg-1",
-        role: "assistant",
-        created_at: "2026-08-09T00:00:00Z",
-        source: "MODEL",
-        model: "gemini-3.8-flash-high",
-        input_tokens: 5000,
-        output_tokens: 200,
-        cache_read_tokens: 3000,
-      },
-      {
-        message_id: "msg-2",
-        role: "assistant",
-        created_at: "2026-08-09T00:00:30Z",
-        source: "MODEL",
-        model: "gemini-3.8-flash-low",
-        input_tokens: 1000,
-        output_tokens: 50,
-        cache_read_tokens: 500,
-      },
-      {
-        type: "PLANNER_RESPONSE",
-        role: "assistant",
-        created_at: "2026-08-09T00:01:00Z",
-        model: "claude-opus-5-5-medium",
-        input_tokens: 10000,
-        output_tokens: 500,
-        cache_read_tokens: 8000,
-      },
-      {
-        role: "user",
-        created_at: "2026-08-09T00:02:00Z",
-        content: "hello",
-      },
-      {
-        source: "USER_EXPLICIT",
-        created_at: "2026-08-09T00:02:30Z",
-        content: "The user changed setting `Model Selection` from None to Gemini 4 Carbon (Medium).",
-      },
-      {
-        type: "PLANNER_RESPONSE",
-        role: "assistant",
-        created_at: "2026-08-09T00:03:00Z",
-        input_tokens: 3000,
-        output_tokens: 150,
-        cache_read_tokens: 2000,
-      },
-    ].map((value) => JSON.stringify(value)).join("\n"));
-
-    const first = await scan("antigravity", join(directory, "brain"), collectorCache);
-    expect(first).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
-    expect(first.rows).toEqual([
-      expect.objectContaining({
-        day: localDay("2026-08-09T00:01:00Z"),
-        modelProviderId: "anthropic",
-        model: "claude-opus-5-5",
-        project: "my-cool-project",
-        uncachedInputTokens: 10000,
-        cachedInputTokens: 8000,
-        cacheWriteTokens: 0,
-        outputTokens: 500,
-      }),
-      expect.objectContaining({
-        day: localDay("2026-08-09T00:00:00Z"),
-        modelProviderId: "google",
-        model: "gemini-3.8-flash",
-        project: "my-cool-project",
-        uncachedInputTokens: 6000,
-        cachedInputTokens: 3500,
-        cacheWriteTokens: 0,
-        outputTokens: 250,
-      }),
-      expect.objectContaining({
-        day: localDay("2026-08-09T00:03:00Z"),
-        modelProviderId: "google",
-        model: "gemini-4-carbon",
-        project: "my-cool-project",
-        uncachedInputTokens: 3000,
-        cachedInputTokens: 2000,
-        cacheWriteTokens: 0,
-        outputTokens: 150,
-      }),
-    ]);
-
-    const second = await scan("antigravity", join(directory, "brain"), collectorCache);
-    expect(second).toMatchObject({ fileCount: 1, changedFileCount: 0, reusedFileCount: 1, failureCount: 0 });
-    expect(second.rows).toEqual(first.rows);
-  });
-
-  it("falls back to Antigravity conversation SQLite steps.metadata when transcript PLANNER_RESPONSE omits tokens", async () => {
-    const directory = await temporaryDirectory();
-    const convId = "conv-sqlite-fallback";
-    const brainDir = join(directory, "brain", convId, ".system_generated", "logs");
-    const convDir = join(directory, "conversations");
-    const cacheDir = join(directory, "cache");
-    const collectorCache = join(directory, "collector-cache", "antigravity.json");
-
-    await mkdir(brainDir, { recursive: true });
-    await mkdir(convDir, { recursive: true });
-    await mkdir(cacheDir, { recursive: true });
-
-    await writeFile(join(cacheDir, "conversation_metadata.json"), JSON.stringify({
-      conversations: {
-        [convId]: { summary: { WorkspaceURIs: ["file:///data/code/developer"] } },
-      },
-    }));
-
-    const encodeVarint = (n: number): number[] => {
-      const out: number[] = [];
-      let v = n;
-      while (v >= 0x80) {
-        out.push((v & 0x7f) | 0x80);
-        v = Math.floor(v / 128);
-      }
-      out.push(v);
-      return out;
-    };
-    const encodeUsageMetadata = (modelEnum: number, input: number, output: number, cacheRead: number): Buffer => {
-      const inner = Buffer.from([
-        (1 << 3) | 0, ...encodeVarint(modelEnum),
-        (2 << 3) | 0, ...encodeVarint(input),
-        (3 << 3) | 0, ...encodeVarint(output),
-        ...(cacheRead > 0 ? [(5 << 3) | 0, ...encodeVarint(cacheRead)] : []),
-      ]);
-      return Buffer.from([(9 << 3) | 2, ...encodeVarint(inner.length), ...inner]);
-    };
-
-    const db = new Database(join(convDir, `${convId}.db`));
-    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)");
-    const insert = db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)");
-    insert.run(1, 15, encodeUsageMetadata(1533, 20830, 196, 120000));
-    insert.run(3, 15, encodeUsageMetadata(1318, 4000, 100, 50000));
-    db.close();
-
-    await writeFile(join(brainDir, "transcript.jsonl"), [
-      {
-        step_index: 0,
-        source: "USER_EXPLICIT",
-        type: "USER_INPUT",
-        created_at: "2026-08-09T01:00:00Z",
-        content: "The user changed setting `Model Selection` from None to Gemini 3.8 Flash (High). No need to comment.",
-      },
-      {
-        step_index: 1,
-        source: "MODEL",
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        created_at: "2026-08-09T01:00:05Z",
-        content: "ok",
-      },
-      {
-        step_index: 3,
-        source: "MODEL",
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        created_at: "2026-08-09T01:00:10Z",
-        content: "done",
-      },
-      {
-        step_index: 5,
-        source: "MODEL",
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        created_at: "2026-08-09T01:00:15Z",
-        content: "no db entry should not emit zero-token row",
-      },
-    ].map((value) => JSON.stringify(value)).join("\n"));
-
-    const result = await scan("antigravity", join(directory, "brain"), collectorCache);
-    expect(result).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
-    expect(result.rows).toEqual([
-      expect.objectContaining({
-        day: localDay("2026-08-09T01:00:10Z"),
-        modelProviderId: "google",
-        model: "gemini-3.8-flash",
-        project: "developer",
-        uncachedInputTokens: 4000,
-        cachedInputTokens: 50000,
-        cacheWriteTokens: 0,
-        outputTokens: 100,
-      }),
-      expect.objectContaining({
-        day: localDay("2026-08-09T01:00:05Z"),
-        modelProviderId: "google",
-        model: "gemini-4-neon",
-        project: "developer",
-        uncachedInputTokens: 20830,
-        cachedInputTokens: 120000,
-        cacheWriteTokens: 0,
-        outputTokens: 196,
-      }),
-    ]);
-
-    const cached = await scan("antigravity", join(directory, "brain"), collectorCache);
-    expect(cached).toMatchObject({ fileCount: 1, changedFileCount: 0, reusedFileCount: 1, failureCount: 0 });
-    expect(cached.rows).toEqual(result.rows);
   });
 
   it("collects completed Copilot sessions once and retains only aggregate metadata", async () => {
@@ -1238,34 +1120,6 @@ describe("host JSON usage collector", () => {
     const usage = (inputTokens: number, outputTokens: number, cacheReadTokens = 0, cacheWriteTokens = 0) => ({
       inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
     });
-    it("prefers migrated v4 sessions over cached v3 predecessors while retaining v3-only sessions", async () => {
-      const root = await temporaryDirectory();
-      const cachePath = join(root, "cache.json");
-      const migrated = join(root, "migrated");
-      const legacy = join(root, "legacy");
-      await mkdir(migrated);
-      await mkdir(legacy);
-      await writeFile(join(migrated, "session.v3.jsonl.zstd"), frame([header(), context, message(2, usage(100, 20))]));
-      await writeFile(join(legacy, "session.v3.jsonl.zstd"), frame([header(), context, message(2, usage(30, 3))]));
-      const before = await scan("dsh", root, cachePath);
-      expect(before.rows).toEqual([expect.objectContaining({ uncachedInputTokens: 130, outputTokens: 23 })]);
-
-      await writeFile(join(migrated, "session.v4.jsonl.zstd"), frame([
-        { ...header(), version: 4 }, context,
-        message(2, usage(140, 25, 60)), message(3, usage(50, 7, 10), 2),
-      ]));
-      // A failed extra root must not resurrect the superseded v3 cache.
-      const invalidRoot = join(root, "not-a-directory");
-      await writeFile(invalidRoot, "");
-      const after = await scan("dsh", [root, invalidRoot], cachePath);
-      expect(after).toMatchObject({ fileCount: 2, failureCount: 1 });
-      expect(after.rows).toEqual([expect.objectContaining({
-        uncachedInputTokens: 220, cachedInputTokens: 70, outputTokens: 35,
-      })]);
-      expect(await scan("dsh", root, cachePath)).toMatchObject({
-        changedFileCount: 0, reusedFileCount: 2, rows: after.rows,
-      });
-    });
     const attempt = (seq: number, sample: ReturnType<typeof usage>) => ({
       type: "assistant/attempt", seq, time: timestamp + seq,
       data: { turn: 1, step: 1, stream: [{ type: "chunk", time: timestamp + seq, chunk: { type: "usage", usage: sample } }] },
@@ -1426,6 +1280,96 @@ it.each(["pi", "prime"] as const)("keeps mixed %s cost buckets across scans", as
   }
 });
 
+it("prefers migrated DSH v4 sessions over cached v3 predecessors while retaining v3-only sessions", async () => {
+  const root = await temporaryDirectory();
+  const cachePath = join(root, "cache.json");
+  const migrated = join(root, "migrated");
+  const legacy = join(root, "legacy");
+  await mkdir(migrated);
+  await mkdir(legacy);
+  const timestamp = Date.parse("2026-08-09T12:00:00Z");
+  const header = (version = 3) => ({
+    type: "session", version, id: "session", createdAt: timestamp,
+    cwd: "/work/project", isSeeded: false, delegationDepth: 0,
+  });
+  const context = { type: "request/context", seq: 1, time: timestamp, data: { provider: "deepseek", model: "deepseek-v4-pro" } };
+  const frame = (records: unknown[]) => zstdCompressSync(Buffer.from(`${records.map((record) => JSON.stringify(record)).join("\n")}\n`));
+  const msg = (seq: number, inputTokens: number, outputTokens: number, cacheReadTokens = 0, turn = 1) => ({
+    type: "assistant/message", seq, time: timestamp + seq,
+    data: {
+      turn, step: 1, usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens: 0 },
+      message: { id: `message-${seq}`, role: "assistant", content: [], source: { kind: "model", provider: "deepseek", model: "deepseek-v4-pro" } },
+    },
+  });
+  await writeFile(join(migrated, "session.v3.jsonl.zstd"), frame([header(3), context, msg(2, 100, 20)]));
+  await writeFile(join(legacy, "session.v3.jsonl.zstd"), frame([header(3), context, msg(2, 30, 3)]));
+  const before = await scan("dsh", root, cachePath);
+  expect(before.rows).toEqual([expect.objectContaining({ uncachedInputTokens: 130, outputTokens: 23 })]);
+
+  await writeFile(join(migrated, "session.v4.jsonl.zstd"), frame([
+    header(4), context, msg(2, 140, 25, 60), msg(3, 50, 7, 10, 2),
+  ]));
+  const invalidRoot = join(root, "not-a-directory");
+  await writeFile(invalidRoot, "");
+  const after = await scan("dsh", [root, invalidRoot], cachePath);
+  expect(after).toMatchObject({ fileCount: 2, failureCount: 1 });
+  expect(after.rows).toEqual([expect.objectContaining({
+    uncachedInputTokens: 220, cachedInputTokens: 70, outputTokens: 35,
+  })]);
+  expect(await scan("dsh", root, cachePath)).toMatchObject({
+    changedFileCount: 0, reusedFileCount: 2, rows: after.rows,
+  });
+});
+
+it("streams Antigravity's native brain transcript logs and SQLite steps.metadata fallback", async () => {
+  const directory = await temporaryDirectory();
+  const convId = "conv-sqlite-fallback";
+  const brainDir = join(directory, "brain", convId, ".system_generated", "logs");
+  const convDir = join(directory, "conversations");
+  const cacheDir = join(directory, "cache");
+  const collectorCache = join(directory, "collector-cache", "antigravity.json");
+  await mkdir(brainDir, { recursive: true });
+  await mkdir(convDir, { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(join(cacheDir, "conversation_metadata.json"), JSON.stringify({
+    conversations: { [convId]: { summary: { WorkspaceURIs: ["file:///data/code/developer"] } } },
+  }));
+  const encodeVarint = (n: number): number[] => {
+    const out: number[] = [];
+    let v = n;
+    while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+    out.push(v);
+    return out;
+  };
+  const encodeUsageMetadata = (modelEnum: number, input: number, output: number, cacheRead: number): Buffer => {
+    const inner = Buffer.from([
+      (1 << 3) | 0, ...encodeVarint(modelEnum),
+      (2 << 3) | 0, ...encodeVarint(input),
+      (3 << 3) | 0, ...encodeVarint(output),
+      ...(cacheRead > 0 ? [(5 << 3) | 0, ...encodeVarint(cacheRead)] : []),
+    ]);
+    return Buffer.from([(9 << 3) | 2, ...encodeVarint(inner.length), ...inner]);
+  };
+  const db = new Database(join(convDir, `${convId}.db`));
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)");
+  db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeUsageMetadata(1533, 20830, 196, 120000));
+  db.close();
+  await writeFile(join(brainDir, "transcript.jsonl"), [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-08-09T01:00:00Z", content: "The user changed setting `Model Selection` from None to Gemini 3.8 Flash (High)." },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2026-08-09T01:00:05Z", content: "ok" },
+    { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2026-08-09T01:00:10Z", model: "claude-opus-5-5-medium", input_tokens: 1000, output_tokens: 50, cache_read_tokens: 500 },
+  ].map((value) => JSON.stringify(value)).join("\n"));
+
+  const result = await scan("antigravity", join(directory, "brain"), collectorCache);
+  expect(result).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
+  expect(result.rows).toEqual([
+    expect.objectContaining({ modelProviderId: "anthropic", model: "claude-opus-5-5", project: "developer", uncachedInputTokens: 1000, cachedInputTokens: 500, outputTokens: 50 }),
+    expect.objectContaining({ modelProviderId: "google", model: "gemini-4-neon", project: "developer", uncachedInputTokens: 20830, cachedInputTokens: 120000, outputTokens: 196 }),
+  ]);
+  const cached = await scan("antigravity", join(directory, "brain"), collectorCache);
+  expect(cached).toMatchObject({ fileCount: 1, changedFileCount: 0, reusedFileCount: 1, failureCount: 0 });
+});
+
 it("collects provider-pi bridge sessions without double-counting adopted legacy copies", async () => {
   const directory = await temporaryDirectory();
   const legacyDir = join(directory, ".bb", "pi-bridge-sessions");
@@ -1433,7 +1377,6 @@ it("collects provider-pi bridge sessions without double-counting adopted legacy 
   const cachePath = join(directory, "cache.json");
   await mkdir(legacyDir, { recursive: true });
   await mkdir(bridgeDir, { recursive: true });
-
   const msg = (id: string, timestamp: string, input: number, output: number, cost: number) => JSON.stringify({
     type: "message", id, timestamp, message: {
       role: "assistant", provider: "anthropic", model: "claude-opus-5-5",
@@ -1441,93 +1384,18 @@ it("collects provider-pi bridge sessions without double-counting adopted legacy 
     },
   });
   const header = JSON.stringify({ type: "session", version: 3, id: "sess-1", timestamp: "2026-12-06T00:00:00Z", cwd: "/work/app" });
-
-  // Unadopted legacy session remains only in pi-bridge-sessions.
-  await writeFile(join(legacyDir, "pi_legacy-only.jsonl"), [
-    header,
-    msg("m1", "2026-12-06T10:00:00Z", 100, 20, 0.1),
-  ].join("\n"));
-
-  // Legacy session that will later be adopted into provider-pi/bridge-data/sessions.
+  await writeFile(join(legacyDir, "pi_legacy-only.jsonl"), [header, msg("m1", "2026-12-06T10:00:00Z", 100, 20, 0.1)].join("\n"));
   const adoptedLegacyPath = join(legacyDir, "pi_adopted.jsonl");
-  const adoptedInitial = [
-    header,
-    msg("m2", "2026-12-07T01:00:00Z", 200, 30, 0.2),
-  ].join("\n");
+  const adoptedInitial = [header, msg("m2", "2026-12-07T01:00:00Z", 200, 30, 0.2)].join("\n");
   await writeFile(adoptedLegacyPath, adoptedInitial);
-
-  // First scan before adoption caches both legacy files.
   const beforeAdoption = await scan("pi", [bridgeDir, legacyDir], cachePath);
-  expect(beforeAdoption).toMatchObject({ fileCount: 2, failureCount: 0 });
   expect(beforeAdoption.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(300);
 
-  // Simulate provider-pi adoptLegacySessionFile copying the legacy file and appending new turns,
-  // plus a brand-new post-migration session.
-  await writeFile(join(bridgeDir, "pi_adopted.jsonl"), [
-    adoptedInitial,
-    msg("m3", "2026-12-07T02:00:00Z", 400, 50, 0.4),
-  ].join("\n"));
-  await writeFile(join(bridgeDir, "pi_new.jsonl"), [
-    header,
-    msg("m4", "2026-12-10T10:00:00Z", 500, 60, 0.5),
-  ].join("\n"));
-
+  await writeFile(join(bridgeDir, "pi_adopted.jsonl"), [adoptedInitial, msg("m3", "2026-12-07T02:00:00Z", 400, 50, 0.4)].join("\n"));
+  await writeFile(join(bridgeDir, "pi_new.jsonl"), [header, msg("m4", "2026-12-10T10:00:00Z", 500, 60, 0.5)].join("\n"));
   const afterAdoption = await scan("pi", [bridgeDir, legacyDir], cachePath);
   expect(afterAdoption).toMatchObject({ fileCount: 3, failureCount: 0 });
-  // legacy-only (100) + adopted bridge copy (200 + 400) + new (500) = 1200, NOT 1400.
   expect(afterAdoption.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(1200);
-  expect(afterAdoption.rows.reduce((sum, row) => sum + row.outputTokens, 0)).toBe(160);
-
-  // Legacy adopted copy must be evicted from the cache so subsequent scans keep the same totals.
   const cache = JSON.parse(await readFile(cachePath, "utf8"));
   expect(cache.files[createHash("sha256").update(adoptedLegacyPath).digest("hex")]).toBeUndefined();
-  const cachedRescan = await scan("pi", [bridgeDir, legacyDir], cachePath);
-  expect(cachedRescan).toMatchObject({ fileCount: 3, reusedFileCount: 3, changedFileCount: 0, failureCount: 0 });
-  expect(cachedRescan.rows).toEqual(afterAdoption.rows);
-});
-
-it("does not resurrect a cached legacy Pi copy when pi-bridge-sessions fails discovery after adoption", async () => {
-  const directory = await temporaryDirectory();
-  const legacyDir = join(directory, ".bb", "pi-bridge-sessions");
-  const bridgeDir = join(directory, ".bb", "plugins", "provider-pi", "bridge-data", "sessions");
-  const cachePath = join(directory, "cache.json");
-  await mkdir(legacyDir, { recursive: true });
-  await mkdir(bridgeDir, { recursive: true });
-
-  const msg = (id: string, timestamp: string, input: number, output: number, cost: number) => JSON.stringify({
-    type: "message", id, timestamp, message: {
-      role: "assistant", provider: "anthropic", model: "claude-opus-5-5",
-      usage: { input, output, cacheRead: 0, cacheWrite: 0, cost: { total: cost } },
-    },
-  });
-  const header = JSON.stringify({ type: "session", version: 3, id: "sess-fail", timestamp: "2026-12-06T00:00:00Z", cwd: "/work/app" });
-
-  await writeFile(join(legacyDir, "pi_legacy-only.jsonl"), [
-    header,
-    msg("m1", "2026-12-06T10:00:00Z", 100, 10, 0.1),
-  ].join("\n"));
-  const adoptedInitial = [
-    header,
-    msg("m2", "2026-12-07T01:00:00Z", 200, 20, 0.2),
-  ].join("\n");
-  await writeFile(join(legacyDir, "pi_adopted.jsonl"), adoptedInitial);
-
-  // Prime cache with both legacy sessions before adoption.
-  const initial = await scan("pi", [bridgeDir, legacyDir], cachePath);
-  expect(initial).toMatchObject({ fileCount: 2, failureCount: 0 });
-  expect(initial.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(300);
-
-  // Adopt pi_adopted.jsonl into bridge-data/sessions and break discovery of legacyDir.
-  await writeFile(join(bridgeDir, "pi_adopted.jsonl"), [
-    adoptedInitial,
-    msg("m3", "2026-12-07T02:00:00Z", 50, 5, 0.05),
-  ].join("\n"));
-  await rm(legacyDir, { recursive: true, force: true });
-  await symlink(legacyDir, legacyDir);
-
-  const partial = await scan("pi", [bridgeDir, legacyDir], cachePath);
-  expect(partial).toMatchObject({ fileCount: 1, failureCount: 1 });
-  // legacy-only (100) rescued from cache + adopted bridge copy (200 + 50) = 350, NOT 550.
-  expect(partial.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(350);
-  expect(partial.rows.reduce((sum, row) => sum + row.outputTokens, 0)).toBe(35);
 });

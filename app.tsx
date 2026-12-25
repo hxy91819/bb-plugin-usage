@@ -1,17 +1,19 @@
+import { rangeDays } from "./lib/usage-days";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from "@bb/plugin-sdk/app";
+import * as pluginApp from "@get-bb/plugin-sdk/app";
+import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { Icon } from "@/components/ui/icon";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useMediaQuery } from "@/components/ui/hooks/use-media-query";
-import { ProviderLimitsSkeleton, UsageDashboardSkeleton } from "@/components/usage-dashboard-skeleton";
-import { ProviderLogo, modelLogoId } from "@/components/provider-logo";
+import { UsageDashboardSkeleton } from "@/components/usage-dashboard-skeleton";
+import { ProviderLogo, ProviderLogoCatalog, modelLogoId } from "@/components/provider-logo";
+import { ProviderLimits } from "@/components/provider-limits";
+import { AgentsSettings } from "@/components/agents-settings";
 import { UsageAreaChart } from "@/components/usage-area-chart";
 import { AgentModelTooltip } from "@/components/agent-model-tooltip";
 import { usageSeriesColor as providerColor, USAGE_SERIES_COLORS as FALLBACK_PROVIDER_COLORS } from "@/components/usage-chart-colors";
@@ -22,12 +24,11 @@ import { cacheHitRateGroups, type CacheHitRateGroup } from "@/lib/cache-hit-rate
 import type { UsageSyncSnapshot } from "@/lib/sync-coordinator";
 import { isUsageSyncInProgress, shouldPollUsage, shouldShowInitialUsageLoading, usageRefreshError } from "@/lib/usage-sync-state";
 import { getEmptyUsageView, getSourceIssueMessage } from "@/lib/usage-view-state";
-import { clampPercent, formatLimitReset, formatLimitValue, isLimitVisibleOnMachine, maskEmailAddresses, type UnifiedProviderLimit } from "@/lib/provider-limits";
+import { isLimitVisibleOnMachine, type UnifiedProviderLimit } from "@/lib/provider-limits";
 import { formatLocalMoney, localCurrency, usdToLocalRate } from "@/lib/local-currency";
-import { providerResetAction, resetCreditExpiry } from "@/lib/provider-resets";
-import { limitAccountLabel, limitCardNotice, limitStatusTag, type LimitCardNotice } from "@/lib/limit-card";
+import { recordQuotaSamples, type QuotaHistory } from "@/lib/limit-guidance";
 import { buildUsageTrends, hasTrendUsage, isUnknownValue, MIX_OTHER_KEY, type TrendDirection, type TrendMetric, type TrendMixShift, type TrendPeriod, type TrendSeries } from "@/lib/usage-trends";
-import { localizePoolMessage, localizeServerNotice, localizeWindowLabel, usageI18n, type UsageTranslate } from "@/lib/i18n";
+import { localizeServerNotice, usageI18n, type UsageTranslate } from "@/lib/i18n";
 
 const usageRanges = [7, 14, 30, 90] as const;
 type Range = (typeof usageRanges)[number];
@@ -36,6 +37,14 @@ type DimensionMode = ChartDimension;
 type CacheHitRateMode = "agent" | "model";
 
 const BREAKDOWN_PAGE_SIZE = 10;
+
+// Sidebar navigation exists from bb 0.47. Older hosts have no pool shortcut,
+// but the dashboard still loads.
+type SidebarNavigation = Pick<ReturnType<typeof pluginApp.experimental_useSidebarNavigation>, "items" | "actions">;
+const noSidebarNavigation: SidebarNavigation = { items: [], actions: { activate: () => undefined } } as unknown as SidebarNavigation;
+const useSidebarNavigation: () => SidebarNavigation =
+  (pluginApp as Partial<typeof pluginApp>).experimental_useSidebarNavigation ?? (() => noSidebarNavigation);
+
 const SHOW_USAGE_LIMITS_STORAGE_KEY = "bb-plugin-usage:show-usage-limits";
 
 type UsageToolbarState = {
@@ -113,7 +122,7 @@ type DashboardData = {
   lastSyncedAt: string | null;
   pricingVersion: string;
   machines: Array<{ id: string; name: string; status?: string }>;
-  agents: Array<{ id: string; name: string; status?: string }>;
+  agents: Array<{ id: string; name: string; status?: string; logoUrl?: string }>;
   modelProviders: Array<{ id: string; name: string; status?: string }>;
   records: UsageRecord[];
   sources: Array<{
@@ -266,16 +275,6 @@ function formatDay(day: string, includeYear = false, locale = "en") {
     ...(includeYear ? { year: "numeric" } : {}),
     timeZone: "UTC",
   }).format(parseDay(day));
-}
-
-function rangeDays(range: Range) {
-  const today = new Date();
-  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  return Array.from({ length: range }, (_, index) => {
-    const day = new Date(end);
-    day.setDate(end.getDate() - range + index + 1);
-    return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-  });
 }
 
 function smoothPath(points: Array<{ x: number; y: number }>, top: number, bottom: number) {
@@ -908,225 +907,6 @@ function AgentCell({
   );
 }
 
-function LimitBadge({ children, title, tone = "muted", dot = false }: {
-  children: ReactNode;
-  title?: string;
-  tone?: "muted" | "danger";
-  dot?: boolean;
-}) {
-  return (
-    <span
-      className={`inline-flex h-5 min-w-0 max-w-full items-center gap-1 rounded-md border px-1.5 text-[11px] leading-none ${tone === "danger"
-        ? "border-destructive/30 bg-destructive/10 text-destructive"
-        : "border-border/50 bg-muted/40 text-muted-foreground"}`}
-      title={title}
-    >
-      {dot && <span className="size-1.5 shrink-0 rounded-full bg-destructive" aria-hidden="true" />}
-      <span className="truncate">{children}</span>
-    </span>
-  );
-}
-
-function LimitNotice({ notice, account }: { notice: LimitCardNotice; account: string }) {
-  const { locale, t } = usageI18n.useI18n();
-  return (
-    <Dialog>
-      <div className="mt-3 flex items-start gap-2 border-t border-border/50 pt-3">
-        <Icon name="AlertCircle" className="mt-1 size-3.5 shrink-0 text-destructive" aria-hidden="true" />
-        <div className="min-w-0 flex-1 py-0.5 text-xs leading-4">
-          <p className="text-foreground/80 [overflow-wrap:anywhere]">{notice.title}</p>
-          {notice.stale && <p className="mt-0.5 text-muted-foreground">{notice.stale.label}</p>}
-        </div>
-        <DialogTrigger asChild>
-          <button type="button" className="-mr-1 shrink-0 rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label={t("viewErrorDetailsAria", { account })}>
-            {t("details")}
-          </button>
-        </DialogTrigger>
-      </div>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{notice.title}</DialogTitle>
-          <DialogDescription className="[overflow-wrap:anywhere]">{account}</DialogDescription>
-        </DialogHeader>
-        <div className="max-h-[50vh] space-y-3 overflow-y-auto text-sm leading-5 text-muted-foreground">
-          {notice.details.map((line, index) => (
-            <p key={index} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</p>
-          ))}
-          {notice.stale?.at && <p>{t("lastUpdatedAt", { time: new Date(notice.stale.at).toLocaleString(locale) })}</p>}
-        </div>
-        <div className="flex justify-end">
-          <DialogClose asChild><Button size="sm" variant="outline">{t("close")}</Button></DialogClose>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function ProviderLimits({
-  limits,
-  contentWidth,
-  loading,
-  error,
-  stale,
-  onResetOpen,
-}: {
-  limits: ProviderLimitData;
-  contentWidth: number;
-  loading: boolean;
-  error: string | null;
-  stale: boolean;
-  onResetOpen: (limit: UnifiedProviderLimit) => void;
-}) {
-  const { locale, t } = usageI18n.useI18n();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const showMachineTags = limits.some((limit) => limit.machines.length > 1)
-    || new Set(limits.flatMap((limit) => limit.machines.map((machine) => machine.machineId))).size > 1;
-  const availableColumns = contentWidth >= 1120 ? 3 : contentWidth >= 760 ? 2 : 1;
-  const columnCount = Math.max(1, Math.min(availableColumns, limits.length || 1));
-
-  return (
-    <section className="min-w-0" aria-labelledby="provider-limits-title">
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 id="provider-limits-title" className="text-sm font-medium">{t("usageLimits")}</h2>
-        <span className="text-xs text-muted-foreground">{t("currentPlanWindows")}</span>
-      </div>
-      {error && (
-        <p className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]" role="alert">{maskEmailAddresses(error)}</p>
-      )}
-      {loading && limits.length === 0 ? (
-        <ProviderLimitsSkeleton columns={availableColumns} />
-      ) : limits.length === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">{t("noUsageLimitsAvailable")}</p>
-      ) : (
-        <div
-          className="mt-3 grid items-start gap-3"
-          style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 480px))` }}
-        >
-          {limits.map((limit) => {
-            const accountLabel = limitAccountLabel(limit);
-            const notice = limitCardNotice(limit, now, stale, locale);
-            const statusTag = limitStatusTag(limit, locale);
-            const machineTags = showMachineTags ? limit.machines : [];
-            const resetOffer = !stale && limit.resetCredits ? resetCreditExpiry(limit.resetCredits, now, locale) : null;
-            const resetAction = stale ? null : providerResetAction(limit, now, locale);
-            const noticeAccount = accountLabel || maskEmailAddresses(limit.machines.map((machine) => machine.machineName).join(", "));
-            return (
-              <div
-                key={limit.id}
-                className="min-w-0 rounded-lg border border-border/60 bg-muted/20 p-4"
-                data-limit-card={limit.id}
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <ProviderLogo id={limit.providerId} name={limit.providerName} size="sm" />
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{limit.providerName}</span>
-                  {limit.planLabel && (
-                    <span className="flex max-w-[45%] shrink-0">
-                      <LimitBadge title={maskEmailAddresses(limit.planLabel)}>{maskEmailAddresses(limit.planLabel)}</LimitBadge>
-                    </span>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  {accountLabel ? (
-                    <p className="pt-1 text-xs leading-4 text-muted-foreground [overflow-wrap:anywhere]">{accountLabel}</p>
-                  ) : null}
-                </div>
-                <div className="min-w-0">
-                  {(limit.poolAccount || machineTags.length > 0 || statusTag) && (
-                    <div className="flex flex-wrap gap-1 pt-2">
-                      {limit.poolAccount && <LimitBadge title={t("sharedAcrossMachines")}>{t("accountPooler")}</LimitBadge>}
-                      {machineTags.map((machine) => (
-                        <LimitBadge
-                          key={machine.machineId}
-                          dot={machine.status === "error" || Boolean(machine.error)}
-                          title={maskEmailAddresses(machine.error ? `${machine.machineName}: ${machine.error}` : machine.machineName)}
-                        >
-                          {maskEmailAddresses(machine.machineName)}
-                        </LimitBadge>
-                      ))}
-                      {statusTag && <LimitBadge tone={statusTag.tone}>{statusTag.label}</LimitBadge>}
-                    </div>
-                  )}
-                </div>
-                <div className="min-w-0">
-                  {limit.windows.length > 0 && (
-                    <div className={`space-y-3 pt-4 ${limit.poolAccount?.status === "disabled" || (notice?.stale && !notice.stale.partial) ? "opacity-60" : ""}`}>
-                      {limit.windows.map((window, index) => {
-                        const windowLabel = localizeWindowLabel(window.label, locale);
-                        const reset = formatLimitReset(window.resetsAt, now, locale);
-                        const usedPercent = clampPercent(window.usedPercent);
-                        return (
-                          <div key={`${window.label}:${index}`}>
-                            <div className="flex items-center justify-between gap-3 text-xs leading-4">
-                              <span className="truncate text-muted-foreground" title={window.resetsAt ? new Date(window.resetsAt).toLocaleString(locale) : undefined}>{windowLabel}{reset ? ` · ${reset}` : ""}</span>
-                              <span className="shrink-0 tabular-nums text-foreground/80">{formatLimitValue(window, locale)}</span>
-                            </div>
-                            <div
-                              className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"
-                              role="progressbar"
-                              aria-label={maskEmailAddresses(`${limit.providerName} ${accountLabel || limit.planLabel || limit.machines.map((machine) => machine.machineName).join(", ")} ${windowLabel}`)}
-                              aria-valuemin={0}
-                              aria-valuemax={100}
-                              aria-valuenow={Math.round(usedPercent)}
-                            >
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${usedPercent}%`,
-                                  backgroundColor: usedPercent >= 90 ? "var(--destructive)" : providerColor(limit.providerId),
-                                }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {limit.windows.length === 0 && limit.poolAccount && !limit.error && (
-                    <p className="pt-4 text-xs leading-4 text-muted-foreground">{localizePoolMessage(limit.poolAccount.emptyMessage, locale)}</p>
-                  )}
-                </div>
-                {notice && <LimitNotice notice={notice} account={`${limit.providerName}${noticeAccount ? ` · ${noticeAccount}` : ""}`} />}
-                <div className="min-w-0">
-                  {(resetOffer || resetAction) && (
-                    <div className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs leading-4 ${notice ? "mt-3" : "mt-4 border-t border-border/50 pt-3"}`}>
-                      {resetOffer && (
-                        <span className="min-w-0">
-                          <span className="text-foreground/90">
-                            {resetOffer.count === 1
-                              ? t("resetsAvailableSingular", { count: resetOffer.count })
-                              : t("resetsAvailablePlural", { count: resetOffer.count })}
-                          </span>
-                          <span className="text-muted-foreground" title={resetOffer.expiresAt ? new Date(resetOffer.expiresAt).toLocaleString(locale) : undefined}>
-                            {" · "}{resetOffer.label}
-                          </span>
-                        </span>
-                      )}
-                      {resetAction && (
-                        <Button asChild size="sm" variant="outline" className="ml-auto h-8 shrink-0 gap-1.5 px-2.5 text-xs">
-                          <a href={resetAction.href} target="_blank" rel="noopener noreferrer" onClick={() => onResetOpen(limit)}
-                            aria-label={accountLabel
-                              ? t("resetActionWithAccountAria", { action: resetAction.label, provider: limit.providerName, account: accountLabel })
-                              : t("resetActionAria", { action: resetAction.label, provider: limit.providerName })}>
-                            {resetAction.label}<Icon name="ExternalLink" className="size-3" aria-hidden="true" />
-                          </a>
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
-}
 function UsageLimitsToggle({ compact = false }: { compact?: boolean }) {
   const t = usageI18n.useT();
   const toolbar = useUsageToolbar();
@@ -1247,6 +1027,9 @@ function UsageDashboard() {
   const { locale, t } = usageI18n.useI18n();
   const rpc = useRpc<typeof rpcContract>();
   const realtimeState = useRealtimeConnectionState();
+  const navigation = useSidebarNavigation();
+  const poolPanel = navigation.items.find((item) => item.pluginId === "account-pool" && !item.isDisabled && !item.isLoading);
+  const [quotaHistory, setQuotaHistory] = useState<QuotaHistory>({});
   const hasConnected = useRef(false);
   const [data, setData] = useState<DashboardData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1258,6 +1041,7 @@ function UsageDashboard() {
   // Set when a reset page opens; null pool id means only local limits apply.
   const refreshAfterReset = useRef<{ poolAccountId: string | null } | null>(null);
   const { range, machine, showUsageLimits } = useUsageToolbar();
+  const [trackedOnly, setTrackedOnly] = useState(false);
   const [chartGroup, setChartGroup] = useState<DimensionMode>("agent");
   const [chartScale, setChartScale] = useState<ChartScale>("usage");
   const [chartMode, setChartMode] = useState<MetricMode>("tokens");
@@ -1294,6 +1078,7 @@ function UsageDashboard() {
       const nextLimits = await rpc.call("providerLimits", refreshPoolAccountId ? { refreshPoolAccountId } : null);
       if (providerLimitsRequestId.current !== requestId) return;
       setProviderLimits(nextLimits.limits);
+      setQuotaHistory((previous) => recordQuotaSamples(previous, nextLimits.limits, Date.now()));
       setProviderLimitsStale(false);
       // An unconfirmed pool refresh comes back as an error card; try again on the next return.
       if (refreshPoolAccountId && !refreshAfterReset.current && nextLimits.limits.some((limit) =>
@@ -1304,6 +1089,7 @@ function UsageDashboard() {
     } catch (reason) {
       if (providerLimitsRequestId.current !== requestId) return;
       setProviderLimitsStale(true);
+      setQuotaHistory({});
       // Retry the reset refresh on the next return unless another reset replaced it.
       if (refreshPoolAccountId && !refreshAfterReset.current) refreshAfterReset.current = { poolAccountId: refreshPoolAccountId };
       setProviderLimitsError(usageI18n.t("couldNotRefreshUsageLimits", { error: reason instanceof Error ? reason.message : String(reason) }));
@@ -1387,6 +1173,8 @@ function UsageDashboard() {
     return () => window.clearTimeout(timer);
   }, [data, load]);
 
+  const stopped = useMemo(() => new Set(data?.agents.filter((agent) => agent.status === "stopped").map((agent) => agent.id)), [data]);
+  const hasStoppedHistory = data?.records.some((row) => stopped.has(row.agentId));
   const rows = useMemo(() => {
     if (!data) return [];
     const days = rangeDays(range);
@@ -1396,16 +1184,17 @@ function UsageDashboard() {
     // only has buckets for `days` -- silently drops them.
     const [cutoffDay, latestDay] = [days[0], days[days.length - 1]];
     return data.records.filter((row) =>
-      row.day >= cutoffDay && row.day <= latestDay
+      (!trackedOnly || !stopped.has(row.agentId)) && row.day >= cutoffDay && row.day <= latestDay
       && (machine === "all" || row.machineId === machine));
-  }, [data, machine, range]);
+  }, [data, machine, range, trackedOnly, stopped]);
 
   // Trends compare two equal windows ending today, so they read the full
   // retained history rather than the range-bounded rows.
   const trendRecords = useMemo(() => {
     if (!data) return [];
-    return machine === "all" ? data.records : data.records.filter((row) => row.machineId === machine);
-  }, [data, machine]);
+    return data.records.filter((row) =>
+      (!trackedOnly || !stopped.has(row.agentId)) && (machine === "all" || row.machineId === machine));
+  }, [data, machine, trackedOnly, stopped]);
 
   const totals = useMemo(() => rows.reduce((sum, row) => ({
     cost: sum.cost + row.costUsd,
@@ -1542,8 +1331,8 @@ function UsageDashboard() {
   );
   const cacheHitRates = useMemo(() => cacheHitRateGroups(rows, cacheHitRateMode), [rows, cacheHitRateMode]);
 
-  useEffect(() => setCacheHitRatePage(1), [cacheHitRateMode, machine, range]);
-  useEffect(() => setBreakdownPage(1), [breakdownMode, machine, range]);
+  useEffect(() => setCacheHitRatePage(1), [cacheHitRateMode, machine, range, trackedOnly]);
+  useEffect(() => setBreakdownPage(1), [breakdownMode, machine, range, trackedOnly]);
 
   useEffect(() => {
     const element = mainRef.current;
@@ -1632,6 +1421,7 @@ function UsageDashboard() {
   ];
 
   return (
+    <ProviderLogoCatalog.Provider value={data.agents}>
     <div className="h-full overflow-y-auto bg-background">
       <main
         ref={mainRef}
@@ -1642,12 +1432,22 @@ function UsageDashboard() {
         {showUsageLimits && (
           <ProviderLimits
             limits={visibleProviderLimits}
+            history={quotaHistory}
+            providerColor={providerColor}
+            onManagePool={poolPanel ? () => navigation.actions.activate(poolPanel.id, { target: "current" }) : undefined}
             contentWidth={contentWidth}
             loading={providerLimitsLoading}
             error={providerLimitsError}
             stale={providerLimitsStale}
             onResetOpen={(limit) => { refreshAfterReset.current = { poolAccountId: limit.poolAccount?.id ?? null }; }}
           />
+        )}
+
+        {hasStoppedHistory && (
+          <label className="flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+            <input type="checkbox" checked={trackedOnly} onChange={event => setTrackedOnly(event.target.checked)} />
+            {t("showOnlyTrackedAgents")}
+          </label>
         )}
 
         {rows.length === 0 ? (
@@ -1664,7 +1464,7 @@ function UsageDashboard() {
               />
             </div>
             <div className="mt-4 text-sm font-medium">{emptyView.title}</div>
-            <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{emptyView.description}</p>
+            <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{trackedOnly && hasStoppedHistory ? t("tryIncludingStoppedAgents") : emptyView.description}</p>
           </div>
           <UsageTrendsSection records={trendRecords} compactView={compactView} stackedView={stackedView} />
           </>
@@ -2086,6 +1886,7 @@ function UsageDashboard() {
         </footer>
       </main>
     </div>
+    </ProviderLogoCatalog.Provider>
   );
 }
 
@@ -2097,5 +1898,11 @@ export default definePluginApp((app) => {
     path: "usage",
     component: UsageDashboard,
     headerContent: UsageHeaderControls,
+  });
+  app.slots.settingsSection({
+    id: "agents",
+    title: usageI18n.t("settingsSectionAgentsTitle"),
+    description: usageI18n.t("settingsSectionAgentsDescription"),
+    component: AgentsSettings,
   });
 });

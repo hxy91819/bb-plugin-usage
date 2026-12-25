@@ -1,3 +1,5 @@
+import { projectName } from "./lib/project-name";
+export { projectName } from "./lib/project-name";
 import { createHash } from "node:crypto";
 import { normalizeProviderId, resolvePricing, type PricingStatus } from "./lib/pricing";
 import type { AmpUsageAggregate } from "./lib/amp-usage-collector";
@@ -6,7 +8,7 @@ import type { AmpUsageAggregate } from "./lib/amp-usage-collector";
 // a per-account CODEX_HOME (e.g. ~/.codex-profiles/<name>, ~/.codex-<name>, or
 // a configured home), so each account stays a distinct agent in grouping and
 // filters instead of merging into "codex".
-export type AgentId = "amp" | "codex" | "claude" | "codebuddy" | "cursor" | "copilot" | "dsh" | "devin" | "fx" | "grok" | "kilocode" | "opencode" | "pi" | "prime" | "antigravity" | "thaura" | `codex-${string}`;
+export type AgentId = "amp" | "codex" | "claude" | "codebuddy" | "cursor" | "copilot" | "dsh" | "devin" | "fx" | "grok" | "kilocode" | "opencode" | "pi" | "prime" | "antigravity" | "thaura" | `codex-${string}` | `custom-${string}`;
 
 export type UsageRecord = {
   eventKey: string;
@@ -16,6 +18,8 @@ export type UsageRecord = {
   agentName: string;
   modelProviderId: string;
   modelProviderName: string;
+  // Kept separately from the inferred vendor so a later catalog can reprice the original route.
+  reportedProviderId: string | null;
   machineId: string;
   machineName: string;
   model: string;
@@ -65,8 +69,7 @@ export type HostUsageAggregate = {
   // absent for the agent's primary home.
   account?: string;
   // Short digest of the Codex home directory a session file was read from;
-  // raw host paths never leave the host. It ends the bucket key so a relabeled
-  // profile can rewrite exactly its own rows.
+  // the label is display-only and can change between scans.
   homeTag?: string;
   loggedCostUsd: number | null;
   uncachedInputTokens: number;
@@ -100,15 +103,6 @@ function localDayOf(value: string): string {
     : `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
 }
 
-// Only the working directory's final segment is recorded, so usage can be
-// grouped by project without storing the machine's directory layout.
-export function projectName(value: unknown) {
-  if (typeof value !== "string" || !value.trim()) return "Unknown";
-  const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "");
-  const segment = normalized.slice(normalized.lastIndexOf("/") + 1).trim();
-  return segment ? segment.slice(0, 80) : "Unknown";
-}
-
 function isoTimestamp(value: unknown): string | null {
   if (typeof value === "number" && Number.isFinite(value)) {
     const parsed = new Date(value);
@@ -133,14 +127,18 @@ function lines(content: string) {
   return parsed;
 }
 
-function usageRecord(input: UsageInput, context: ParseContext): UsageRecord {
+export function usageRecord(input: UsageInput, context: ParseContext): UsageRecord {
   const pricing = resolvePricing(input.modelProviderId, input.model);
   const uncached = count(input.uncachedInputTokens);
   const cached = count(input.cachedInputTokens);
   const writes = count(input.cacheWriteTokens);
   const output = count(input.outputTokens);
   const logged = finite(input.loggedCostUsd);
-  const positiveLogged = logged !== null && logged > 0 ? logged : null;
+  const custom = input.agentId.startsWith("custom-");
+  const reportedProviderId = normalizeProviderId(input.modelProviderId);
+  const modelProviderId = custom ? reportedProviderId : pricing.modelProviderId;
+  const money = (value: number) => custom ? value : Number(value.toFixed(6));
+  const positiveLogged = logged !== null && (logged > 0 || custom) ? logged : null;
   const loggedOnly = input.costMode === "logged-only";
   const recordedOnly = loggedOnly || (input.costMode === "logged-or-estimate" && positiveLogged !== null);
   const estimated = !recordedOnly && pricing.price
@@ -156,16 +154,17 @@ function usageRecord(input: UsageInput, context: ParseContext): UsageRecord {
     day: input.day ?? localDayOf(timestamp),
     agentId: input.agentId,
     agentName: input.agentName,
-    modelProviderId: pricing.modelProviderId,
-    modelProviderName: pricing.modelProviderName,
+    reportedProviderId,
+    modelProviderId,
+    modelProviderName: modelProviderId === pricing.modelProviderId ? pricing.modelProviderName : modelProviderId,
     machineId: context.machineId,
     machineName: context.machineName,
     model: input.model,
     project: text(input.project, "Unknown"),
-    costUsd: Number((estimated ?? effectiveLogged ?? 0).toFixed(6)),
-    loggedCostUsd: effectiveLogged === null ? null : Number(Math.max(0, effectiveLogged).toFixed(6)),
+    costUsd: money(estimated ?? effectiveLogged ?? 0),
+    loggedCostUsd: effectiveLogged === null ? null : money(Math.max(0, effectiveLogged)),
     pricingStatus: estimated !== null ? pricing.status : effectiveLogged !== null ? "logged" : "unknown",
-    cacheSavingsUsd: pricing.price ? Number(((cached * Math.max(0, pricing.price.input - pricing.price.cached)) / 1_000_000).toFixed(6)) : 0,
+    cacheSavingsUsd: pricing.price ? money((cached * Math.max(0, pricing.price.input - pricing.price.cached)) / 1_000_000) : 0,
     processedTokens: uncached + cached + writes + output,
     cachedInputTokens: cached,
     cacheWriteTokens: writes,
@@ -177,8 +176,9 @@ function usageRecord(input: UsageInput, context: ParseContext): UsageRecord {
 export function repriceUsageRecord(record: UsageRecord): UsageRecord {
   return usageRecord({
     ...record,
-    costMode: record.agentId === "fx" ? "logged-only"
-      : ["kilocode", "opencode", "pi", "prime", "thaura"].includes(record.agentId) ? "logged-or-estimate"
+    modelProviderId: record.reportedProviderId ?? record.modelProviderId,
+    costMode: record.agentId === "fx" || record.agentId === "amp" ? "logged-only"
+      : record.agentId.startsWith("custom-") || ["kilocode", "opencode", "pi", "prime", "thaura"].includes(record.agentId) ? "logged-or-estimate"
       : "estimate-or-logged",
   }, record);
 }
@@ -365,14 +365,14 @@ export function parseHostUsageAggregates(content: string, agentId: Exclude<Agent
     // Only the codex scan emits `account` today; it marks rows from a
     // per-account Codex home so each extra account lands on its own
     // dashboard agent instead of merging into Codex.
-    const account = agentId === "codex" ? text(row.account, "").slice(0, 80) : "";
+    const account = agentId === "codex" ? Array.from(text(row.account, "")).slice(0, 80).join("") : "";
     const scopedAgentId: AgentId = account ? `codex-${account}` : agentId;
     const scopedAgentName = account ? `Codex (${account})` : agentName;
-    // The owning home's tag ends the key, so a label rename can be applied to
-    // just that home's buckets instead of every row sharing the label.
+    // Primary homes keep the original shared Codex key. Profile keys use
+    // the stable home identity, including when two homes have the same label.
     const homeTag = agentId === "codex" ? text(row.homeTag, "").slice(0, 12) : "";
     return [usageRecord({
-      eventKey: `${scopedAgentId}:${context.machineId}:${day}:${encodeURIComponent(modelProviderId)}:${encodeURIComponent(model)}:${encodeURIComponent(project)}${homeTag ? `:${homeTag}` : ""}${["kilocode", "pi", "prime", "thaura"].includes(agentId) ? (Number(row.loggedCostUsd) > 0 ? ":logged" : ":estimate") : ""}`,
+      eventKey: `${homeTag ? `codex@${homeTag}` : scopedAgentId}:${context.machineId}:${day}:${encodeURIComponent(modelProviderId)}:${encodeURIComponent(model)}:${encodeURIComponent(project)}${["kilocode", "pi", "prime", "thaura"].includes(agentId) ? (Number(row.loggedCostUsd) > 0 ? ":logged" : ":estimate") : ""}`,
       timestamp,
       day,
       agentId: scopedAgentId,

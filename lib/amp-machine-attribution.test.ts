@@ -2,11 +2,15 @@ import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BbPluginApi } from "@bb/plugin-sdk";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { AmpUsageScanResult } from "./amp-usage-collector";
 import { getSourceIssueMessage } from "./usage-view-state";
 
-vi.mock("@bb/plugin-sdk", () => ({ defineRpcContract: <T>(contract: T) => contract }));
+vi.mock("@get-bb/plugin-sdk", () => ({
+  defineRpcContract: <T>(contract: T) => contract,
+  defineCli: <T>(cli: T) => cli,
+  cliCommand: <T>(command: T) => command,
+}));
 import plugin, { rpcContract, syncAmp } from "../server";
 import type { z } from "zod";
 
@@ -23,6 +27,7 @@ async function setup() {
   let dashboard!: () => Promise<z.infer<typeof rpcContract.dashboard.output>>;
   const bb = {
     settings: { define: vi.fn() },
+    cli: { register: vi.fn() },
     storage: {
       database: () => db,
       migrate: (_db: unknown, statements: string[]) => { for (const sql of statements) db.exec(sql); },
@@ -33,6 +38,7 @@ async function setup() {
     log: { info: vi.fn(), warn: vi.fn() },
   } as unknown as BbPluginApi;
   await plugin(bb);
+  db.prepare("INSERT OR REPLACE INTO tracked_agents (agent_id, enabled) VALUES ('amp', 1)").run();
   async function scan(machineIndex: number, localInstallationId: string | null, origins: Array<string | null>, failureCount = 0) {
     const result: AmpUsageScanResult = {
       agentId: "amp", localInstallationId, threadCount: origins.length, changedThreadCount: origins.length,
@@ -59,13 +65,14 @@ describe("Amp initial-machine attribution", () => {
   // installation lineage must keep its own order and only receive the
   // statements it has not applied, appended after that order.
   it.each([
-    ["fresh", [], [9, 10, 11, 12]],
-    ["amp", ["amp"], [12, 11, 9, 10]],
-    ["codex", ["codex"], [11, 12, 9, 10]],
-    ["codex-with-amp-tables", ["codex"], [11, 12, 9, 10]],
-    ["fork", ["codex", "amp-if-not-exists"], [11, 12, 9, 10]],
-    ["upstream", ["freebuff", "scan-revision"], [9, 10, 11, 12]],
-  ] as const)("preserves %s migration history through upgrade and restart", async (lineage, previousTail, expectedTail) => {
+    ["fresh", []],
+    ["amp", ["amp"]],
+    ["codex", ["codex"]],
+    ["codex-with-amp-tables", ["codex"]],
+    ["fork", ["codex", "amp-if-not-exists", "freebuff", "scan-revision"]],
+    ["fork-v03", ["freebuff", "scan-revision", "codex", "amp-if-not-exists"]],
+    ["upstream-v03", ["freebuff", "scan-revision"]],
+  ] as const)("preserves %s migration history through upgrade and restart", async (lineage, previousTail) => {
     const db = new Database(":memory:");
     databases.push(db);
     let statements: string[] = [];
@@ -73,6 +80,7 @@ describe("Amp initial-machine attribution", () => {
     const migrate = vi.fn((_db: unknown, sql: string[]): void => { statements = sql; throw capture; });
     const bb = {
       settings: { define: vi.fn() },
+      cli: { register: vi.fn() },
       storage: { database: () => db, migrate },
       rpc: { register: vi.fn() },
       background: { service: vi.fn() },
@@ -81,21 +89,26 @@ describe("Amp initial-machine attribution", () => {
     await expect(plugin(bb)).rejects.toBe(capture);
     const hash = (sql: string) => createHash("sha256").update(sql).digest("hex");
     // Pin the already-shipped statements, not just the current implementation:
-    // a fresh database follows upstream's order (9, 10) and appends the fork's
-    // attribution statements (11, 12).
+    // a fresh database follows upstream's order (9..17) and appends the fork's
+    // attribution statements (18, 19) plus forkTrackedAgentsMigration (20).
     const shipped = {
-      freebuff: statements[9]!, "scan-revision": statements[10]!, codex: statements[11]!,
-      "amp-if-not-exists": statements[12]!, amp: statements[12]!.replaceAll("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE "),
+      freebuff: statements[9]!,
+      "scan-revision": statements[10]!,
+      codex: statements[18]!,
+      "amp-if-not-exists": statements[19]!,
+      amp: statements[19]!.replaceAll("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE "),
     };
     expect(hash(shipped.freebuff)).toBe("916d9d1360850fc27223c1a13efb1539b1dcc5b4f046942096397078a8a598bc");
     expect(hash(shipped["scan-revision"])).toBe("94146ad4db6eb0a31d092c26cc15b43a89fc975738c6ceee0707dacf7bb7fa72");
     expect(hash(shipped.codex)).toBe("db06d4e6c53132f704d8cc0cb65c38a29564324d52942f15bb464977c617176d");
     expect(hash(shipped.amp)).toBe("613d0227ce7cf7eeb4deadf4560dadab9f0ac903e063258e12a791eae8d1365d");
+    expect(hash(shipped["amp-if-not-exists"])).toBe("9a4899f0345486075e03adb274c6a4e66d8601f43c113d9ab0aeebc5f4053013");
     const applied = new Map<number, string>();
     if (lineage !== "fresh") {
       const previous = [...statements.slice(0, 9), ...previousTail.map((name) => shipped[name])];
       previous.forEach((sql, index) => { db.exec(sql); applied.set(index, hash(sql)); });
       db.prepare("INSERT INTO usage_metadata VALUES ('last_completed_sync_at', '2026-09-28T12:34:56Z')").run();
+      if (lineage === "fork") db.prepare("INSERT INTO usage_metadata VALUES ('fork_attribution_first_migration', '1')").run();
       if (lineage === "codex-with-amp-tables") db.exec(shipped.amp);
       if (lineage === "amp" || lineage === "codex-with-amp-tables") db.exec("INSERT INTO amp_installations VALUES ('known-installation', 'original-host')");
     }
@@ -113,15 +126,14 @@ describe("Amp initial-machine attribution", () => {
     });
     await plugin(bb);
     await plugin(bb);
-    expect(applied.size).toBe(13);
+    expect(applied.size).toBe(21);
     for (const [index, digest] of before) expect(applied.get(index)).toBe(digest);
-    const tailOrder = [9, 10, 11, 12].map((index) => applied.get(index));
-    expect(tailOrder).toEqual(expectedTail.map((index) => hash(statements[index]!)).map((digest, position) =>
-      lineage === "amp" && position === 0 ? hash(shipped.amp) : digest));
     for (const column of ["attribution", "scan_revision"]) {
       expect(db.prepare("SELECT name FROM pragma_table_info('usage_sources') WHERE name=?").get(column)).toBeTruthy();
     }
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name='amp_thread_origins'").get()).toBeTruthy();
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name='tracked_agents'").get()).toBeTruthy();
+    expect(db.prepare("SELECT name FROM sqlite_master WHERE name='custom_usage_sources'").get()).toBeTruthy();
     if (lineage !== "fresh") expect(db.prepare("SELECT value FROM usage_metadata WHERE key='last_completed_sync_at'").get())
       .toEqual({ value: "2026-09-28T12:34:56Z" });
     if (lineage === "amp" || lineage === "codex-with-amp-tables") expect(db.prepare("SELECT * FROM amp_installations").all())

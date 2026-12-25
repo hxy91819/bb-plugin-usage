@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildLocaleLookupChain,
   EN_USAGE_MESSAGES,
+  localizeAgentDescription,
   localizePoolMessage,
   localizeServerNotice,
   localizeWindowLabel,
@@ -11,9 +12,11 @@ import {
 } from "./i18n";
 import { USAGE_LOCALE_CATALOGS } from "./locales/index";
 import { limitCardNotice, limitStatusTag } from "./limit-card";
+import { limitHint, unusedWindowSummary } from "./limit-guidance";
 import { formatLimitReset, formatLimitValue, type UnifiedProviderLimit } from "./provider-limits";
 import { providerResetAction, resetCreditExpiry } from "./provider-resets";
 import { getEmptyUsageView, getSourceIssueMessage } from "./usage-view-state";
+import { agentStatusText, type SettingsAgent } from "../components/agents-settings";
 
 const ALLOWED_SIDECAR_SECTIONS = new Set([
   "manifest",
@@ -115,6 +118,7 @@ describe("usage plugin L1/L2 sidecar locales", () => {
         "primeSessionRoots",
         "extraUsageRoots",
         "codexProfileHomes",
+        "discoverCodexSiblings",
       ]) {
         expect(leaves.get(`settings.${settingKey}.label`)).toBeTruthy();
         expect(leaves.get(`settings.${settingKey}.description`)).toBeTruthy();
@@ -194,5 +198,30 @@ describe("localized helper outputs", () => {
     expect(localizeServerNotice("Prompts and message content are never stored.", "zh-CN")).toBe(
       "提示词与消息内容绝不会被存储。",
     );
+
+    expect(localizeAgentDescription({ id: "codex", kind: "builtin", description: "OpenAI's coding agent" }, "zh-CN")).toBe("OpenAI 编程智能体");
+    expect(localizeAgentDescription({ id: "custom-goose", kind: "custom", description: "Custom · 2 machines" }, "zh-TW")).toBe("自訂 · 2 台電腦");
+
+    const lowHint = limitHint({
+      ...sampleLimit,
+      poolAccount: { ...sampleLimit.poolAccount!, status: "ready" },
+    }, {}, now, false, "zh-CN");
+    expect(lowHint?.title).toBe("余量偏低");
+    expect(lowHint?.note).toContain("剩余 12%");
+
+    const unusedSummary = unusedWindowSummary({
+      ...sampleLimit,
+      windows: [{ label: "5 hours", usedPercent: 20, resetsAt: "2026-12-25T14:00:00.000Z" }],
+    }, now, "zh-TW");
+    expect(unusedSummary).toBe("剩餘 80%，2 小時後重設");
+
+    const sampleAgent: SettingsAgent = {
+      id: "amp", name: "Amp", kind: "builtin", primary: false, description: "Amp CLI thread token usage",
+      source: "Amp CLI threads", enabled: true, tokens30d: 0, lastUsedDay: null, status: "cli-missing",
+      error: null, failedMachines: [], foundOn: [], missingOn: [], suggestStop: false, machines: [],
+      newMachines: [], refreshing: false, refreshError: null, offlineOn: [],
+    };
+    expect(agentStatusText(sampleAgent, "zh-CN").label).toBe("缺少 Amp CLI");
+    expect(agentStatusText(sampleAgent, "zh-TW").label).toBe("缺少 Amp CLI");
   });
 });

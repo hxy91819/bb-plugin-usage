@@ -27,7 +27,11 @@
     },
     "codexProfileHomes": {
       "label": "額外 Codex 設定檔帳號目錄",
-      "description": "選填，以分號分隔的額外 Codex 帳號 CODEX_HOME 目錄，格式為 name=path 或純路徑（目錄名稱會作為帳號標籤）。預設一律掃描 ~/.codex、~/.codex-profiles/* 與 ~/.codex-*。"
+      "description": "以分號分隔帳號，例如 Work=~/work-codex; Personal=~/personal-codex。純路徑將使用其目錄名稱作為標籤。額外 Codex 目錄仍歸入 Codex 分組。"
+    },
+    "discoverCodexSiblings": {
+      "label": "自動偵測同層 Codex 設定檔目錄",
+      "description": "將 ~/.codex-* 目錄作為獨立帳號掃描。若這些目錄存放備份請保持關閉。已命名的設定檔與 ~/.codex-profiles/* 會獨立掃描。"
     }
   }
 }
