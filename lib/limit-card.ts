@@ -1,3 +1,4 @@
+import { localizePoolMessage, tFor } from "./i18n";
 import { maskEmailAddresses, type UnifiedProviderLimit } from "./provider-limits";
 
 export type LimitCardNotice = {
@@ -13,13 +14,13 @@ export type LimitStatusTag = { label: string; tone: "danger" | "muted" };
 
 const AUTH_ERROR = /\b(?:401|403)\b|unauthori[sz]ed|forbidden|invalid_grant|refresh_token|not (?:signed|logged) in|sign in again|log in again/i;
 
-function relativeAge(at: string, now: number) {
+function relativeAge(at: string, now: number, locale: string) {
   const minutes = Math.floor((now - Date.parse(at)) / 60_000);
   if (!Number.isFinite(minutes)) return null;
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h ago`;
-  return `${Math.floor(minutes / 1440)}d ago`;
+  if (minutes < 1) return tFor(locale, "ageJustNow");
+  if (minutes < 60) return tFor(locale, "ageMinutesAgo", { minutes });
+  if (minutes < 1440) return tFor(locale, "ageHoursAgo", { hours: Math.floor(minutes / 60) });
+  return tFor(locale, "ageDaysAgo", { days: Math.floor(minutes / 1440) });
 }
 
 export function limitAccountLabel(limit: UnifiedProviderLimit) {
@@ -32,9 +33,10 @@ export function limitAccountLabel(limit: UnifiedProviderLimit) {
   return `${maskEmailAddresses(email)} · ${maskEmailAddresses(label)}`;
 }
 
-export function limitCardNotice(limit: UnifiedProviderLimit, now = Date.now(), requestFailed = false): LimitCardNotice | null {
-  const error = limit.error ?? (requestFailed ? "Couldn’t refresh usage limits." : null);
-  if (!error) return null;
+export function limitCardNotice(limit: UnifiedProviderLimit, now = Date.now(), requestFailed = false, locale = "en"): LimitCardNotice | null {
+  const rawError = limit.error ?? (requestFailed ? tFor(locale, "couldNotRefreshUsageLimitsPeriod") : null);
+  if (!rawError) return null;
+  const error = localizePoolMessage(rawError, locale);
   const failedMachines = limit.poolAccount
     ? []
     : limit.machines.filter((machine) => machine.status === "error" || machine.error);
@@ -44,31 +46,39 @@ export function limitCardNotice(limit: UnifiedProviderLimit, now = Date.now(), r
     : [error];
   // Names stay in the details so the summary is one line however many fail.
   const machines = !partial || failedMachines.length === 0 ? null
-    : failedMachines.length === 1 ? failedMachines[0]!.machineName : `${failedMachines.length} machines`;
-  const title = requestFailed ? "Couldn’t refresh limits" : AUTH_ERROR.test(error)
-    ? `Authentication failed${limit.poolAccount ? " in Account Pooler" : machines ? ` on ${machines}` : ""}`
+    : failedMachines.length === 1 ? failedMachines[0]!.machineName : tFor(locale, "nMachines", { count: failedMachines.length });
+  const title = requestFailed ? tFor(locale, "couldNotRefreshLimits") : AUTH_ERROR.test(rawError)
+    ? limit.poolAccount
+      ? tFor(locale, "authFailedInAccountPooler")
+      : machines
+        ? tFor(locale, "authFailedOnTarget", { target: machines })
+        : tFor(locale, "authFailed")
     : limit.poolAccount
-      ? "Account Pooler couldn’t refresh"
+      ? tFor(locale, "accountPoolerCouldNotRefresh")
       : partial
-        ? `Couldn’t refresh ${machines ?? "some sources"}`
-        : limit.windows.length > 0 ? "Couldn’t refresh limits" : "Couldn’t load limits";
+        ? tFor(locale, "couldNotRefreshTarget", { target: machines ?? tFor(locale, "someSources") })
+        : limit.windows.length > 0 ? tFor(locale, "couldNotRefreshLimits") : tFor(locale, "couldNotLoadLimits");
   const updatedAt = limit.lastUpdatedAt && Number.isFinite(Date.parse(limit.lastUpdatedAt)) ? limit.lastUpdatedAt : null;
-  const age = updatedAt ? relativeAge(updatedAt, now) : null;
+  const age = updatedAt ? relativeAge(updatedAt, now, locale) : null;
   const hasLocalValues = !requestFailed && Boolean(limit.poolAccount) && limit.machines.some((machine) => machine.status === "ok" && machine.windows.length > 0);
   const stale = (requestFailed || limit.status === "error") && limit.windows.length > 0
     ? hasLocalValues
-      ? { label: "Some sources could not refresh", at: null, partial: true as const }
-      : { label: age ? `Showing values from ${age}` : "Showing last reported values", at: updatedAt }
+      ? { label: tFor(locale, "someSourcesCouldNotRefresh"), at: null, partial: true as const }
+      : { label: age ? tFor(locale, "showingValuesFromAge", { age }) : tFor(locale, "showingLastReportedValues"), at: updatedAt }
     : null;
-  if (hasLocalValues && updatedAt) details.push(`Account Pooler last updated ${new Date(updatedAt).toLocaleString()}`);
+  if (hasLocalValues && updatedAt) {
+    details.push(tFor(locale, "accountPoolerLastUpdated", { time: new Date(updatedAt).toLocaleString(locale) }));
+  }
   return { title: maskEmailAddresses(title), stale, details: details.map(maskEmailAddresses) };
 }
 
-export function limitStatusTag(limit: UnifiedProviderLimit): LimitStatusTag | null {
+export function limitStatusTag(limit: UnifiedProviderLimit, locale = "en"): LimitStatusTag | null {
   const status = limit.poolAccount?.status;
   if (!status || status === "ready") return null;
   // The error notice already says this; a second "Error" tag is noise.
-  if (status === "error") return limit.error ? null : { label: "Error", tone: "danger" };
-  if (status === "exhausted") return { label: "Limit reached", tone: "danger" };
+  if (status === "error") return limit.error ? null : { label: tFor(locale, "statusError"), tone: "danger" };
+  if (status === "exhausted") return { label: tFor(locale, "statusLimitReached"), tone: "danger" };
+  if (status === "disabled") return { label: tFor(locale, "statusDisabled"), tone: "muted" };
+  if (status === "cooldown") return { label: tFor(locale, "statusCooldown"), tone: "muted" };
   return { label: status.charAt(0).toUpperCase() + status.slice(1), tone: "muted" };
 }

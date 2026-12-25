@@ -1,0 +1,33 @@
+{
+  "manifest": {
+    "name": "用量",
+    "description": "跨已接入机器统计编程智能体的 Token 用量与预估 API 费用。"
+  },
+  "navPanels": {
+    "usage": {
+      "title": "用量"
+    }
+  },
+  "settings": {
+    "codexHomes": {
+      "label": "额外 Codex 目录",
+      "description": "可选，使用分号分隔的 Codex 主目录路径，将扫描其中的 sessions 和 archived_sessions。默认始终扫描 ~/.codex 和 ~/.codex-profiles/*。"
+    },
+    "piSessionRoots": {
+      "label": "额外 Pi 会话目录",
+      "description": "可选，使用分号分隔的绝对路径。默认始终扫描 ~/.pi/agent/sessions。"
+    },
+    "primeSessionRoots": {
+      "label": "额外 Prime Agent 会话目录",
+      "description": "可选，使用分号分隔的会话目录绝对路径。默认始终扫描 ~/.prime/agent/sessions 及其递归智能体产物。"
+    },
+    "extraUsageRoots": {
+      "label": "额外用量日志目录",
+      "description": "以智能体 ID 为键、绝对路径或 ~/ 日志路径数组为值的 JSON 对象，例如 {\"codebuddy\":[\"~/custom-buddy/projects\"],\"cursor\":[\"~/custom-cursor/usage.jsonl\"]}。默认路径始终扫描，各路径在对应已接入机器上解析。"
+    },
+    "codexProfileHomes": {
+      "label": "额外 Codex 配置账号目录",
+      "description": "可选，使用分号分隔的额外 Codex 账号 CODEX_HOME 目录，格式为 name=path 或纯路径（目录名将作为账号标签）。默认始终扫描 ~/.codex、~/.codex-profiles/* 和 ~/.codex-*。"
+    }
+  }
+}

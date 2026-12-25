@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { usageI18n } from "@/lib/i18n";
 import {
   buildUsageAreas,
   chartDateTicks,
@@ -7,20 +8,13 @@ import {
   type ChartSeries,
 } from "@/lib/usage-chart";
 
-function dateFormatter(full: boolean) {
-  return new Intl.DateTimeFormat(undefined, {
+function dateFormatter(locale: string, full: boolean) {
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     ...(full ? { year: "numeric" } : {}),
     timeZone: "UTC",
   });
-}
-
-const shortDate = dateFormatter(false);
-const fullDate = dateFormatter(true);
-
-function dayLabel(day: string, full = false) {
-  return (full ? fullDate : shortDate).format(new Date(`${day}T00:00:00Z`));
 }
 
 export function UsageAreaChart({
@@ -42,6 +36,11 @@ export function UsageAreaChart({
   colorFor: (id: string) => string;
   label: string;
 }) {
+  const { locale, t } = usageI18n.useI18n();
+  const shortDate = useMemo(() => dateFormatter(locale, false), [locale]);
+  const fullDate = useMemo(() => dateFormatter(locale, true), [locale]);
+  const dayLabel = (day: string, full = false) =>
+    (full ? fullDate : shortDate).format(new Date(`${day}T00:00:00Z`));
   const container = useRef<HTMLDivElement>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const [width, setWidth] = useState(800);
@@ -75,7 +74,7 @@ export function UsageAreaChart({
     ),
   );
   const valueLabel = (value: number, unknown: boolean) =>
-    `${formatValue(value)}${unknown ? " + unpriced" : ""}`;
+    `${formatValue(value)}${unknown ? t("plusUnpriced") : ""}`;
   const share = (value: number) =>
     `${(total > 0 ? (value / total) * 100 : 0).toFixed(1)}%`;
 
@@ -143,7 +142,7 @@ export function UsageAreaChart({
         viewBox={`0 0 ${width} ${height}`}
         className="block touch-pan-y"
         role="img"
-        aria-label={`${label}. Use left and right arrows to inspect daily usage.`}
+        aria-label={t("chartInspectAria", { label })}
         tabIndex={0}
         onFocus={() =>
           setHover((current) => current ?? Math.max(0, days.length - 1))
@@ -305,7 +304,7 @@ export function UsageAreaChart({
         >
           <div className="font-medium">{dayLabel(days[index], true)}</div>
           <div className="mt-2 flex justify-between gap-3 border-b border-border/60 pb-2 font-medium">
-            <span>Total</span>
+            <span>{t("total")}</span>
             <span className="tabular-nums">
               {valueLabel(
                 total,
@@ -335,7 +334,7 @@ export function UsageAreaChart({
                 {item.models.length > 0 &&
                   (selectedSeries === null || selectedSeries === item.id) && (
                     <div className="mt-2 pl-3.5">
-                      <div className="mb-1 text-muted-foreground">Models</div>
+                      <div className="mb-1 text-muted-foreground">{t("models")}</div>
                       {item.models
                         .filter(
                           (model) =>
@@ -366,7 +365,7 @@ export function UsageAreaChart({
                   )}
                 {item.details.length > 1 && (
                   <div className="mt-2 pl-3.5 text-muted-foreground">
-                    {item.models.length ? "Profiles" : "Agents"}
+                    {item.models.length ? t("profiles") : t("agents")}
                   </div>
                 )}
                 {item.details.length > 1 &&
@@ -393,11 +392,11 @@ export function UsageAreaChart({
             ))}
           {series.some((item) => item.unknownDays[index]) && (
             <div className="mt-2 text-muted-foreground">
-              Shares exclude unpriced usage.
+              {t("sharesExcludeUnpriced")}
             </div>
           )}
           {total === 0 && !series.some((item) => item.unknownDays[index]) && (
-            <div className="mt-2 text-muted-foreground">No usage</div>
+            <div className="mt-2 text-muted-foreground">{t("noUsage")}</div>
           )}
         </div>
       )}

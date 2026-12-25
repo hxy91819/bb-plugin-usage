@@ -1,0 +1,33 @@
+{
+  "manifest": {
+    "name": "用量",
+    "description": "跨已連線電腦統計程式設計代理程式的 Token 用量與預估 API 費用。"
+  },
+  "navPanels": {
+    "usage": {
+      "title": "用量"
+    }
+  },
+  "settings": {
+    "codexHomes": {
+      "label": "額外 Codex 目錄",
+      "description": "選填，以分號分隔的 Codex 主目錄路徑，會掃描其中的 sessions 與 archived_sessions。預設一律掃描 ~/.codex 與 ~/.codex-profiles/*。"
+    },
+    "piSessionRoots": {
+      "label": "額外 Pi 工作階段目錄",
+      "description": "選填，以分號分隔的絕對路徑。預設一律掃描 ~/.pi/agent/sessions。"
+    },
+    "primeSessionRoots": {
+      "label": "額外 Prime Agent 工作階段目錄",
+      "description": "選填，以分號分隔的工作階段目錄絕對路徑。預設一律掃描 ~/.prime/agent/sessions 及其遞迴代理程式產物。"
+    },
+    "extraUsageRoots": {
+      "label": "額外用量記錄目錄",
+      "description": "以代理程式 ID 為鍵、絕對路徑或 ~/ 記錄路徑陣列為值的 JSON 物件，例如 {\"codebuddy\":[\"~/custom-buddy/projects\"],\"cursor\":[\"~/custom-cursor/usage.jsonl\"]}。預設路徑一律掃描，各路徑於對應已連線電腦上解析。"
+    },
+    "codexProfileHomes": {
+      "label": "額外 Codex 設定檔帳號目錄",
+      "description": "選填，以分號分隔的額外 Codex 帳號 CODEX_HOME 目錄，格式為 name=path 或純路徑（目錄名稱會作為帳號標籤）。預設一律掃描 ~/.codex、~/.codex-profiles/* 與 ~/.codex-*。"
+    }
+  }
+}
