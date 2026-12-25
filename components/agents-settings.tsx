@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Icon, type IconName } from "./ui/icon";
 import { Input } from "./ui/input";
 import { ProviderLogo, ProviderLogoCatalog } from "./provider-logo";
+import { localizeAgentDescription, tFor, usageI18n } from "../lib/i18n";
 
 export type SettingsAgent = z.infer<typeof rpcContract.agents.output>["agents"][number];
 
@@ -18,6 +19,7 @@ const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFracti
 const message = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
 
 export function AgentsSettings() {
+  const { t } = usageI18n.useI18n();
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const [agents, setAgents] = useState<SettingsAgent[] | null>(null);
@@ -38,9 +40,9 @@ export function AgentsSettings() {
       setAgents(result.agents);
     } catch (reason) {
       if (version !== loadVersion.current) return;
-      setError(message(reason, "Couldn't load your agents."));
+      setError(message(reason, t("couldNotLoadAgents")));
     }
-  }, [rpc]);
+  }, [rpc, t]);
   useEffect(() => {
     void load();
     return () => { loadVersion.current++; };
@@ -88,7 +90,7 @@ export function AgentsSettings() {
       void load();
     } catch (reason) {
       setSelected(null);
-      setError(message(reason, "Couldn't save that logo."));
+      setError(message(reason, t("couldNotSaveLogo")));
     }
   };
 
@@ -96,7 +98,7 @@ export function AgentsSettings() {
 
   if (!agents) {
     return error ? <ErrorLine message={error} onRetry={() => { setError(null); void load(); }} /> : (
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(13.5rem,1fr))] gap-2" aria-busy="true" aria-label="Loading agents">
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(13.5rem,1fr))] gap-2" aria-busy="true" aria-label={t("loadingAgentsAria")}>
         {Array.from({ length: 6 }, (_, index) => <li key={index} className="h-[3.75rem] animate-pulse rounded-lg bg-muted/40" />)}
       </ul>
     );
@@ -119,7 +121,7 @@ export function AgentsSettings() {
               className="flex h-full min-h-[3.75rem] w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <Icon name="Plus" className="size-4" aria-hidden="true" />
-              <span className="font-medium">Add agent</span>
+              <span className="font-medium">{t("addAgent")}</span>
             </button>
           </li>
         </ul>
@@ -132,12 +134,12 @@ export function AgentsSettings() {
         />}
         {undo && (
           <div role="status" className="flex items-center justify-between rounded-lg bg-muted px-3 py-1 text-xs">
-            Stopped tracking {undo.name}. History kept.
-            <Button size="sm" variant="ghost" onClick={() => void setTracked(undo, true).catch(reason => setError(message(reason, "Couldn't resume tracking.")))}>Undo</Button>
+            {t("stoppedTrackingHistoryKept", { name: undo.name })}
+            <Button size="sm" variant="ghost" onClick={() => void setTracked(undo, true).catch(reason => setError(message(reason, t("couldNotResumeTracking"))))}>{t("undo")}</Button>
           </div>
         )}
         <p className="text-xs text-muted-foreground">
-          Tokens cover the last 30 days. Usage checks logs every 15 minutes. Your history stays when you stop tracking.
+          {t("agentsSettingsFootnote")}
         </p>
         <input ref={logoInput} type="file" accept={LOGO_FILE_TYPES} className="hidden" tabIndex={-1} aria-hidden="true"
           onChange={event => { void changeLogo(event.target.files?.[0]); event.target.value = ""; }} />
@@ -150,7 +152,7 @@ export function AgentsSettings() {
           onSetupCustom={async ({ name, path, logo }) => {
             const id = agentSlug(name);
             if (agents.some(agent => agent.id === id || agent.id === `custom-${id}` || agentSlug(agent.name) === id)) {
-              throw new Error("That agent already exists. Choose it from the catalog or use a different name.");
+              throw new Error(t("agentAlreadyExistsError"));
             }
             if (logo) await rpc.call("setAgentLogo", { id, logo, creating: true });
             setAdding(false);
@@ -170,57 +172,70 @@ function AgentMark({ agent, className }: { agent: Pick<SettingsAgent, "id" | "na
   );
 }
 
-const machineList = (machines: Array<{ name: string }>) => {
+const machineList = (machines: Array<{ name: string }>, locale = "en") => {
   const names = machines.map(machine => machine.name);
-  return names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return tFor(locale, "listTwo", { a: names[0]!, b: names[1]! });
+  return tFor(locale, "listMore", { first: names[0]!, second: names[1]!, count: names.length - 2 });
 };
-const formatDay = (day: string) => {
+const formatDay = (day: string, locale = "en") => {
   const date = new Date(`${day}T00:00:00Z`);
   const sameYear = date.getUTCFullYear() === new Date().getFullYear();
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }), timeZone: "UTC" });
+  return date.toLocaleDateString(locale, { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }), timeZone: "UTC" });
 };
 
 // The tile's short status, plus a sentence that explains it on hover. A zero
 // token count has several causes, and each gets its own words.
-export function agentStatusText(agent: SettingsAgent): { label: string; hint: string | null } {
+export function agentStatusText(agent: SettingsAgent, locale = "en"): { label: string; hint: string | null } {
   const custom = agent.kind === "custom";
   switch (agent.status) {
     case "tracking":
-      return { label: `${compact.format(agent.tokens30d)} tokens`, hint: "Tokens in the last 30 days." };
+      return { label: tFor(locale, "tokensUnit", { count: compact.format(agent.tokens30d) }), hint: tFor(locale, "tokensLast30DaysHint") };
     case "idle":
-      return { label: agent.lastUsedDay ? `Last used ${formatDay(agent.lastUsedDay)}` : "No recent usage", hint: "No usage in the last 30 days." };
+      return {
+        label: agent.lastUsedDay ? tFor(locale, "lastUsedOnDay", { day: formatDay(agent.lastUsedDay, locale) }) : tFor(locale, "noRecentUsage"),
+        hint: tFor(locale, "noUsageLast30DaysHint"),
+      };
     case "no-usage":
       return {
-        label: "No usage yet",
+        label: tFor(locale, "noUsageYet"),
         hint: custom
-          ? `Connected on ${machineList(agent.foundOn)}, but its adapter hasn't reported any usage yet.`
-          : `Found ${agent.source} on ${machineList(agent.foundOn)}, but it holds no token usage yet.`,
+          ? tFor(locale, "customNoUsageHint", { machines: machineList(agent.foundOn, locale) })
+          : tFor(locale, "builtinNoUsageHint", { source: agent.source, machines: machineList(agent.foundOn, locale) }),
       };
     case "not-found":
       return {
-        label: agent.missingOn.length === 1 ? `No logs on ${agent.missingOn[0]!.name}` : "No logs found",
-        hint: `Looked for ${agent.source} on ${machineList(agent.missingOn)}. Stop tracking ${agent.name} if you don't use it.`,
+        label: agent.missingOn.length === 1 ? tFor(locale, "noLogsOnMachine", { machine: agent.missingOn[0]!.name }) : tFor(locale, "noLogsFound"),
+        hint: tFor(locale, "notFoundHint", { source: agent.source, machines: machineList(agent.missingOn, locale), name: agent.name }),
       };
     case "cli-missing":
-      return { label: "OpenCode CLI missing", hint: "Install the OpenCode CLI to check its local database." };
+      return agent.id === "amp"
+        ? { label: tFor(locale, "ampCliMissing"), hint: tFor(locale, "ampCliMissingHint") }
+        : { label: tFor(locale, "openCodeCliMissing"), hint: tFor(locale, "openCodeCliMissingHint") };
     case "checking":
-      return { label: "Checking…", hint: "Looking for its logs on your machines." };
+      return { label: tFor(locale, "checkingEllipsis"), hint: tFor(locale, "checkingLogsHint") };
     case "offline":
       return {
-        label: agent.offlineOn.length === 1 ? `${agent.offlineOn[0]!.name} offline` : "Machines offline",
-        hint: `${machineList(agent.offlineOn)} ${agent.offlineOn.length === 1 ? "is" : "are"} offline. Usage scans again when ${agent.offlineOn.length === 1 ? "it reconnects" : "they reconnect"}.`,
+        label: agent.offlineOn.length === 1 ? tFor(locale, "machineOfflineShort", { machine: agent.offlineOn[0]!.name }) : tFor(locale, "machinesOfflineShort"),
+        hint: agent.offlineOn.length === 1
+          ? tFor(locale, "offlineHintSingle", { machines: machineList(agent.offlineOn, locale) })
+          : tFor(locale, "offlineHintPlural", { machines: machineList(agent.offlineOn, locale) }),
       };
     case "failed": {
-      const where = agent.failedMachines.length ? `Failed on ${machineList(agent.failedMachines)}` : "";
-      return { label: agent.tokens30d ? `${compact.format(agent.tokens30d)} tokens` : "Sync failed", hint: [where, agent.error].filter(Boolean).join(": ") || null };
+      const where = agent.failedMachines.length ? tFor(locale, "failedOnMachines", { machines: machineList(agent.failedMachines, locale) }) : "";
+      return {
+        label: agent.tokens30d ? tFor(locale, "tokensUnit", { count: compact.format(agent.tokens30d) }) : tFor(locale, "syncFailed"),
+        hint: [where, agent.error].filter(Boolean).join(": ") || null,
+      };
     }
     case "limits":
-      return { label: "Plan limits", hint: `${agent.name} has no local usage logs. Its plan limits show with your subscriptions.` };
+      return { label: tFor(locale, "planLimitsLabel"), hint: tFor(locale, "planLimitsHint", { name: agent.name }) };
   }
 }
 
 function AgentTile({ agent, onOpen }: { agent: SettingsAgent; onOpen: () => void }) {
-  const text = agentStatusText(agent);
+  const { locale, t } = usageI18n.useI18n();
+  const text = agentStatusText(agent, locale);
   const partial = agent.status === "failed" && agent.tokens30d > 0;
   const checking = agent.refreshing || agent.status === "checking";
   return (
@@ -233,9 +248,9 @@ function AgentTile({ agent, onOpen }: { agent: SettingsAgent; onOpen: () => void
           <span className="flex items-center gap-1.5 text-xs leading-4 text-muted-foreground" title={text.hint ?? undefined}>
             {checking && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted-foreground" />}
             <span className={cn("truncate", agent.status === "failed" && !partial && "text-destructive", agent.status === "offline" && "text-amber-500")}>
-              {agent.refreshing && !agent.tokens30d ? "Checking…" : text.label}
+              {agent.refreshing && !agent.tokens30d ? t("checkingEllipsis") : text.label}
             </span>
-            {partial && <span className="text-amber-500">Partial</span>}
+            {partial && <span className="text-amber-500">{t("partialBadge")}</span>}
           </span>
         </span>
         <Icon name="ChevronRight" className="size-3.5 shrink-0 text-muted-foreground/60 group-hover:text-foreground" aria-hidden="true" />
@@ -244,10 +259,20 @@ function AgentTile({ agent, onOpen }: { agent: SettingsAgent; onOpen: () => void
   );
 }
 
-const scanLabels: Record<string, string> = {
-  ready: "Synced", "not-found": "No logs found", "no-data": "No usage yet", skipped: "OpenCode CLI missing",
-  offline: "Offline", partial: "Incomplete", unavailable: "Sync failed", checking: "Checking…", paused: "Paused",
-};
+function scanStatusLabel(agentId: string, status: string, locale: string): string {
+  switch (status) {
+    case "ready": return tFor(locale, "scanReady");
+    case "not-found": return tFor(locale, "noLogsFound");
+    case "no-data": return tFor(locale, "noUsageYet");
+    case "skipped": return agentId === "amp" ? tFor(locale, "ampCliMissing") : tFor(locale, "openCodeCliMissing");
+    case "offline": return tFor(locale, "scanOffline");
+    case "partial": return tFor(locale, "scanIncomplete");
+    case "unavailable": return tFor(locale, "syncFailed");
+    case "checking": return tFor(locale, "checkingEllipsis");
+    case "paused": return tFor(locale, "scanPaused");
+    default: return status;
+  }
+}
 
 function AgentDetails({ agent, close, stop, check, changeLogo, openChat }: {
   agent: SettingsAgent;
@@ -257,16 +282,17 @@ function AgentDetails({ agent, close, stop, check, changeLogo, openChat }: {
   changeLogo: () => void;
   openChat: (prompt: string) => void;
 }) {
+  const { locale, t } = usageI18n.useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const custom = agent.kind === "custom";
   const slug = agent.id.slice("custom-".length);
-  const text = agentStatusText(agent);
+  const text = agentStatusText(agent, locale);
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError(null);
     try { await action(); }
-    catch (reason) { setError(message(reason, "Couldn't update this agent.")); }
+    catch (reason) { setError(message(reason, t("couldNotUpdateAgent"))); }
     finally { setBusy(false); }
   }
   return (
@@ -278,7 +304,7 @@ function AgentDetails({ agent, close, stop, check, changeLogo, openChat }: {
             <div className="min-w-0 text-left">
               <DialogTitle className="break-words">{agent.name}</DialogTitle>
               <DialogDescription className="mt-1 text-xs">
-                {agent.tokens30d ? agent.tokens30d.toLocaleString() + " tokens in the last 30 days" : text.label}
+                {agent.tokens30d ? t("tokensInLast30Days", { count: agent.tokens30d.toLocaleString(locale) }) : text.label}
               </DialogDescription>
             </div>
           </div>
@@ -286,8 +312,8 @@ function AgentDetails({ agent, close, stop, check, changeLogo, openChat }: {
         {agent.status === "limits" ? <p className="text-sm text-muted-foreground">{text.hint}</p> : (
           <>
             <div className="text-xs text-muted-foreground">
-              {custom ? "Custom usage adapter" : <code className="break-all">{agent.source}</code>}
-              {agent.status === "not-found" && <p className="mt-2">{agent.suggestStop ? "No logs in three or more consecutive checks. If you don’t use this agent, stop tracking to skip future checks." : "Usage will start counting tokens when logs appear."}</p>}
+              {custom ? t("customUsageAdapter") : <code className="break-all">{agent.source}</code>}
+              {agent.status === "not-found" && <p className="mt-2">{agent.suggestStop ? t("suggestStopHint") : t("waitingForLogsHint")}</p>}
               {agent.status === "cli-missing" && <p className="mt-2">{text.hint}</p>}
             </div>
             <ul className="divide-y divide-border rounded-lg border border-border px-3 text-xs">
@@ -296,38 +322,38 @@ function AgentDetails({ agent, close, stop, check, changeLogo, openChat }: {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="break-all font-medium">{machine.name}</span>
                     <span className={cn("text-muted-foreground", ["partial", "unavailable"].includes(machine.status) && "text-destructive")}>
-                      {machine.tokens30d > 0 && `${compact.format(machine.tokens30d)} tokens · `}
-                      {scanLabels[machine.status] ?? machine.status}
+                      {machine.tokens30d > 0 && `${t("tokensUnit", { count: compact.format(machine.tokens30d) })} · `}
+                      {scanStatusLabel(agent.id, machine.status, locale)}
                     </span>
                   </div>
-                  {machine.lastSuccessAt && <p className="mt-1 text-muted-foreground">Last successful check {new Date(machine.lastSuccessAt).toLocaleString()}</p>}
+                  {machine.lastSuccessAt && <p className="mt-1 text-muted-foreground">{t("lastSuccessfulCheck", { time: new Date(machine.lastSuccessAt).toLocaleString(locale) })}</p>}
                   {machine.error && <p className="mt-1 break-words text-destructive">{machine.error}</p>}
                 </li>
               ))}
-              {!agent.machines.length && <li className="py-3 text-muted-foreground">No machines available.</li>}
+              {!agent.machines.length && <li className="py-3 text-muted-foreground">{t("noMachinesAvailable")}</li>}
             </ul>
           </>
         )}
         {custom && (
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="outline" onClick={changeLogo}>Change logo</Button>
+            <Button size="sm" variant="outline" onClick={changeLogo}>{t("changeLogo")}</Button>
             {agent.status === "failed" && (
               <Button size="sm" variant="outline" onClick={() => openChat(fixCustomAgentPrompt({
                 id: slug, name: agent.name, machines: agent.failedMachines, error: agent.error,
-              }))}>Fix with bb</Button>
+              }))}>{t("fixWithBb")}</Button>
             )}
             {agent.newMachines.length > 0 && (
               <Button size="sm" variant="outline" onClick={() => openChat(addCustomAgentPrompt({
                 id: slug, name: agent.name, path: "", logoUploaded: Boolean(agent.logoUrl), machines: agent.newMachines,
-              }))}>Check other machines ({agent.newMachines.length})</Button>
+              }))}>{t("checkOtherMachines", { count: agent.newMachines.length })}</Button>
             )}
           </div>
         )}
         {(error || agent.refreshError) && <p role="alert" className="text-xs text-destructive">{error || agent.refreshError}</p>}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-          <Button variant="ghost" size="sm" className="text-destructive" disabled={busy} onClick={() => void run(stop)}>Stop tracking</Button>
+          <Button variant="ghost" size="sm" className="text-destructive" disabled={busy} onClick={() => void run(stop)}>{t("stopTracking")}</Button>
           {agent.status !== "limits" && <Button size="sm" disabled={busy || agent.refreshing} onClick={() => void run(check)}>
-            {agent.refreshing ? "Checking…" : "Check again"}
+            {agent.refreshing ? t("checkingEllipsis") : t("checkAgain")}
           </Button>}
         </div>
       </DialogContent>
@@ -345,12 +371,13 @@ function TileAction({ icon, label, onClick }: { icon: IconName; label: string; o
 }
 
 function ErrorLine({ message, onRetry, onDismiss }: { message: string; onRetry?: () => void; onDismiss?: () => void }) {
+  const t = usageI18n.useT();
   return (
     <p role="alert" className="flex items-center gap-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
       <Icon name="AlertCircle" className="size-3.5 shrink-0" aria-hidden="true" />
       <span className="min-w-0 flex-1 break-words">{message}</span>
-      {onRetry ? <Button size="sm" variant="outline" onClick={onRetry}>Retry</Button> : null}
-      {onDismiss ? <TileAction icon="X" label="Dismiss" onClick={onDismiss} /> : null}
+      {onRetry ? <Button size="sm" variant="outline" onClick={onRetry}>{t("retry")}</Button> : null}
+      {onDismiss ? <TileAction icon="X" label={t("dismiss")} onClick={onDismiss} /> : null}
     </p>
   );
 }
@@ -363,6 +390,7 @@ export function AddAgentDialog({ open, onOpenChange, agents, detected = [], onAd
   onAdd: (agent: SettingsAgent) => Promise<void>;
   onSetupCustom: (input: { name: string; path: string; logo: string | null }) => Promise<void>;
 }) {
+  const { locale, t } = usageI18n.useI18n();
   const [view, setView] = useState<"catalog" | "custom">("catalog");
   const [query, setQuery] = useState("");
   const [saves, setSaves] = useState<Record<string, "pending" | "added" | "error">>({});
@@ -376,7 +404,7 @@ export function AddAgentDialog({ open, onOpenChange, agents, detected = [], onAd
       update("added");
     } catch (reason) {
       update("error");
-      setFailure(message(reason, `Couldn't add ${agent.name}.`));
+      setFailure(message(reason, t("couldNotAddAgent", { name: agent.name })));
     }
   }
   useEffect(() => {
@@ -392,7 +420,8 @@ export function AddAgentDialog({ open, onOpenChange, agents, detected = [], onAd
   const matches = agents.filter(agent => {
     const id = agent.id.replace(/^custom-/, "");
     if (needle && (id === agentSlug(needle) || agentSlug(agent.name) === agentSlug(needle))) return true;
-    return (!agent.enabled || saves[agent.id]) && (!needle || `${agent.name} ${agent.description}`.toLowerCase().includes(needle));
+    const localizedDesc = localizeAgentDescription(agent, locale);
+    return (!agent.enabled || saves[agent.id]) && (!needle || `${agent.name} ${agent.description} ${localizedDesc}`.toLowerCase().includes(needle));
   });
 
   return (
@@ -401,14 +430,14 @@ export function AddAgentDialog({ open, onOpenChange, agents, detected = [], onAd
         {view === "catalog" ? (
           <>
             <DialogHeader className="px-5 pb-3 pt-5">
-              <DialogTitle>Add a coding agent</DialogTitle>
-              <DialogDescription>Choose an agent to start tracking usage or plan limits.</DialogDescription>
+              <DialogTitle>{t("addCodingAgentTitle")}</DialogTitle>
+              <DialogDescription>{t("addCodingAgentDescription")}</DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-3">
               <label className="relative flex items-center">
                 <Icon name="Search" className="pointer-events-none absolute left-3 size-3.5 text-muted-foreground" aria-hidden="true" />
-                <span className="sr-only">Search agents</span>
-                <Input value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents" className="h-9 pl-8" />
+                <span className="sr-only">{t("searchAgents")}</span>
+                <Input value={query} onChange={event => setQuery(event.target.value)} placeholder={t("searchAgents")} className="h-9 pl-8" />
               </label>
             </div>
             {failure && <p role="alert" className="px-5 pb-3 text-xs text-destructive">{failure}</p>}
@@ -424,20 +453,26 @@ export function AddAgentDialog({ open, onOpenChange, agents, detected = [], onAd
                       <button
                         type="button"
                         disabled={isAdded || pending || existing}
-                        aria-label={existing ? `${agent.name} already tracked` : pending ? `Adding ${agent.name}` : isAdded ? `${agent.name} added` : `Add ${agent.name}`}
+                        aria-label={existing
+                          ? t("agentAlreadyTrackedAria", { name: agent.name })
+                          : pending
+                            ? t("addingAgentAria", { name: agent.name })
+                            : isAdded
+                              ? t("agentAddedAria", { name: agent.name })
+                              : t("addAgentAria", { name: agent.name })}
                         onClick={() => void add(agent)}
                         className="group flex w-full items-center gap-3 rounded-lg border border-border/70 px-3 py-2.5 text-left transition-colors hover:border-foreground/20 hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-default disabled:hover:border-border/70 disabled:hover:bg-transparent"
                       >
                         <AgentMark agent={agent} />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-sm font-medium leading-5">{agent.name}</span>
-                          <span className="truncate text-xs leading-4 text-muted-foreground">{existing ? "Already tracking" : detected.includes(agent.id) ? "Detected locally" : agent.description}</span>
+                          <span className="truncate text-xs leading-4 text-muted-foreground">{existing ? t("alreadyTracking") : detected.includes(agent.id) ? t("detectedLocally") : localizeAgentDescription(agent, locale)}</span>
                         </span>
                         {pending || state === "error" ? (
-                          <span className="text-xs">{pending ? "Adding…" : "Retry"}</span>
+                          <span className="text-xs">{pending ? t("addingEllipsis") : t("retry")}</span>
                         ) : existing ? <Icon name="Check" className="size-4" aria-hidden="true" /> : isAdded ? (
                           <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-500">
-                            <Icon name="Check" className="size-3.5" aria-hidden="true" />Added
+                            <Icon name="Check" className="size-3.5" aria-hidden="true" />{t("addedLabel")}
                           </span>
                         ) : (
                           <Icon name="Plus" className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" aria-hidden="true" />
@@ -457,9 +492,9 @@ export function AddAgentDialog({ open, onOpenChange, agents, detected = [], onAd
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-sm font-medium leading-5">
-                        {needle && matches.length === 0 ? `Add “${query.trim()}”` : "Another agent"}
+                        {needle && matches.length === 0 ? t("addQuotedName", { name: query.trim() }) : t("anotherAgent")}
                       </span>
-                      <span className="truncate text-xs leading-4 text-muted-foreground">Set up any agent with bb</span>
+                      <span className="truncate text-xs leading-4 text-muted-foreground">{t("setUpAnyAgentWithBb")}</span>
                     </span>
                     <Icon name="ChevronRight" className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   </button>
@@ -480,6 +515,7 @@ function CustomAgentForm({ initialName, onBack, onSubmit }: {
   onBack: () => void;
   onSubmit: (input: { name: string; path: string; logo: string | null }) => Promise<void>;
 }) {
+  const t = usageI18n.useT();
   const [name, setName] = useState(initialName);
   const [path, setPath] = useState("");
   const [logo, setLogo] = useState<string | null>(null);
@@ -498,7 +534,7 @@ function CustomAgentForm({ initialName, onBack, onSubmit }: {
         try {
           await onSubmit({ name: name.trim(), path, logo });
         } catch (reason) {
-          setError(message(reason, "Couldn't start the setup."));
+          setError(message(reason, t("couldNotStartSetup")));
           setBusy(false);
         }
       }}
@@ -506,10 +542,10 @@ function CustomAgentForm({ initialName, onBack, onSubmit }: {
       <DialogHeader className="gap-1 px-5 pb-4 pt-5">
         <button type="button" onClick={onBack}
           className="-ml-1 mb-1 flex w-fit items-center gap-1 rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
-          <Icon name="ChevronLeft" className="size-3.5" aria-hidden="true" />All agents
+          <Icon name="ChevronLeft" className="size-3.5" aria-hidden="true" />{t("allAgentsBack")}
         </button>
-        <DialogTitle>Add another agent</DialogTitle>
-        <DialogDescription>bb opens a chat, finds the agent on your connected machines, and connects it.</DialogDescription>
+        <DialogTitle>{t("addAnotherAgentTitle")}</DialogTitle>
+        <DialogDescription>{t("addAnotherAgentDescription")}</DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-4 px-5 pb-5">
         <div className="flex items-end gap-4">
@@ -517,7 +553,7 @@ function CustomAgentForm({ initialName, onBack, onSubmit }: {
             <button
               type="button"
               onClick={() => fileInput.current?.click()}
-              aria-label={logo ? "Change logo" : "Upload logo"}
+              aria-label={logo ? t("changeLogo") : t("uploadLogo")}
               className="group relative flex size-16 items-center justify-center overflow-hidden rounded-xl border border-dashed border-border bg-muted/30 text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               {logo ? <img src={logo} alt="" className="size-10 object-contain" />
@@ -528,31 +564,31 @@ function CustomAgentForm({ initialName, onBack, onSubmit }: {
               </span>
             </button>
             {logo ? (
-              <button type="button" onClick={() => setLogo(null)} className="text-xs text-muted-foreground hover:text-foreground">Remove</button>
-            ) : <span className="text-xs text-muted-foreground">Logo</span>}
+              <button type="button" onClick={() => setLogo(null)} className="text-xs text-muted-foreground hover:text-foreground">{t("remove")}</button>
+            ) : <span className="text-xs text-muted-foreground">{t("logoLabel")}</span>}
             <input ref={fileInput} type="file" accept={LOGO_FILE_TYPES} className="hidden" tabIndex={-1} aria-hidden="true"
               onChange={async event => {
                 const file = event.target.files?.[0];
                 event.target.value = "";
                 if (!file) return;
-                try { setLogo(await logoFromFile(file)); setError(null); } catch (reason) { setError(message(reason, "That image couldn't be read.")); }
+                try { setLogo(await logoFromFile(file)); setError(null); } catch (reason) { setError(message(reason, t("couldNotReadImage"))); }
               }} />
           </div>
           <label className="flex min-w-0 flex-1 flex-col gap-1.5 pb-[1.375rem]">
-            <span className="text-xs font-medium">Name</span>
+            <span className="text-xs font-medium">{t("nameLabel")}</span>
             <Input autoFocus value={name} maxLength={80} placeholder="Goose" onChange={event => setName(event.target.value)} />
           </label>
         </div>
         <label className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium">Usage logs <span className="font-normal text-muted-foreground">· optional</span></span>
+          <span className="text-xs font-medium">{t("usageLogsLabel")} <span className="font-normal text-muted-foreground">{t("optionalSuffix")}</span></span>
           <Input value={path} maxLength={500} placeholder="~/.local/share/goose/sessions" onChange={event => setPath(event.target.value)} />
-          <span className="text-xs text-muted-foreground">Leave it empty and bb will look for them. Without a logo, bb finds the official one.</span>
+          <span className="text-xs text-muted-foreground">{t("usageLogsHint")}</span>
         </label>
         {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
       </div>
       <div className="flex items-center justify-end gap-2 border-t border-border/70 px-5 py-3">
-        <Button type="button" variant="ghost" size="sm" onClick={onBack}>Back</Button>
-        <Button type="submit" size="sm" disabled={!name.trim() || busy}>Set up with bb</Button>
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>{t("back")}</Button>
+        <Button type="submit" size="sm" disabled={!name.trim() || busy}>{t("setUpWithBb")}</Button>
       </div>
     </form>
   );

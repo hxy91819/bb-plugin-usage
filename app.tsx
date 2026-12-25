@@ -5,29 +5,36 @@ import * as pluginApp from "@get-bb/plugin-sdk/app";
 import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 import { Icon } from "@/components/ui/icon";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ToggleGroup } from "@/components/ui/toggle-group";
 import { useMediaQuery } from "@/components/ui/hooks/use-media-query";
 import { UsageDashboardSkeleton } from "@/components/usage-dashboard-skeleton";
-import { ProviderLogo, ProviderLogoCatalog, BRAND_COLORS, modelLogoId } from "@/components/provider-logo";
+import { ProviderLogo, ProviderLogoCatalog, modelLogoId } from "@/components/provider-logo";
+import { ProviderLimits } from "@/components/provider-limits";
 import { AgentsSettings } from "@/components/agents-settings";
+import { UsageAreaChart } from "@/components/usage-area-chart";
+import { AgentModelTooltip } from "@/components/agent-model-tooltip";
+import { usageSeriesColor as providerColor, USAGE_SERIES_COLORS as FALLBACK_PROVIDER_COLORS } from "@/components/usage-chart-colors";
+import { buildUsageChart, chartAgent, type ChartDimension, type ChartScale, type ChartSeries } from "@/lib/usage-chart";
 import { paginateItems } from "@/lib/pagination";
 import { compareUsage, nextUsageSort, type MetricMode, type UsageSort } from "@/lib/usage-sort";
+import { cacheHitRateGroups, type CacheHitRateGroup } from "@/lib/cache-hit-rate";
 import type { UsageSyncSnapshot } from "@/lib/sync-coordinator";
 import { isUsageSyncInProgress, shouldPollUsage, shouldShowInitialUsageLoading, usageRefreshError } from "@/lib/usage-sync-state";
 import { getEmptyUsageView, getSourceIssueMessage } from "@/lib/usage-view-state";
-import { isLimitVisibleOnMachine, maskEmailAddresses, type UnifiedProviderLimit } from "@/lib/provider-limits";
+import { isLimitVisibleOnMachine, type UnifiedProviderLimit } from "@/lib/provider-limits";
 import { formatLocalMoney, localCurrency, usdToLocalRate } from "@/lib/local-currency";
-import { ProviderLimits } from "@/components/provider-limits";
 import { recordQuotaSamples, type QuotaHistory } from "@/lib/limit-guidance";
+import { buildUsageTrends, hasTrendUsage, isUnknownValue, MIX_OTHER_KEY, type TrendDirection, type TrendMetric, type TrendMixShift, type TrendPeriod, type TrendSeries } from "@/lib/usage-trends";
+import { localizeServerNotice, usageI18n, type UsageTranslate } from "@/lib/i18n";
 
-type Range = 7 | 30 | 90;
+const usageRanges = [7, 14, 30, 90] as const;
+type Range = (typeof usageRanges)[number];
 type BreakdownMode = "model" | "project" | "day";
-type DimensionMode = "agent" | "provider";
+type DimensionMode = ChartDimension;
+type CacheHitRateMode = "agent" | "model";
 
 const BREAKDOWN_PAGE_SIZE = 10;
 
@@ -131,16 +138,6 @@ type DashboardData = {
   notice: string;
 };
 
-const FALLBACK_PROVIDER_COLORS = ["#0EA5E9", "#F59E0B", "#EC4899", "#14B8A6"];
-
-function providerColor(providerId: string) {
-  const normalizedId = providerId.toLowerCase();
-  if (BRAND_COLORS[normalizedId]) return BRAND_COLORS[normalizedId];
-  let hash = 0;
-  for (const character of normalizedId) hash = ((hash << 5) - hash + character.charCodeAt(0)) | 0;
-  return FALLBACK_PROVIDER_COLORS[Math.abs(hash) % FALLBACK_PROVIDER_COLORS.length];
-}
-
 function money(value: number) {
   return new Intl.NumberFormat("en-US", {
     style: "currency",
@@ -152,6 +149,10 @@ function money(value: number) {
 
 function compact(value: number) {
   return new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
+}
+
+function chartMoney(value: number) {
+  return value >= 1000 ? `$${compact(value)}` : money(value);
 }
 
 function percentage(value: number, total: number) {
@@ -194,9 +195,10 @@ function CostValue({ value, className }: { value: number; className?: string }) 
 // A row whose priced cost is zero but has unpriced usage shows "Unknown"; a
 // partially priced row gets a "+" marker since its share understates usage.
 function PricedCost({ cost, unknown }: { cost: number; unknown?: boolean }) {
+  const t = usageI18n.useT();
   return (
-    <span title={unknown ? "Some usage has no recorded cost or known catalog rate; totals exclude that usage." : undefined}>
-      {unknown && cost === 0 ? "Unknown" : <><CostValue value={cost} />{unknown ? "+" : ""}</>}
+    <span title={unknown ? t("unpricedTooltip") : undefined}>
+      {unknown && cost === 0 ? t("unknown") : <><CostValue value={cost} />{unknown ? "+" : ""}</>}
     </span>
   );
 }
@@ -206,19 +208,23 @@ function UsageSortButton({ metric, sort, onSort }: {
   sort: UsageSort;
   onSort: (metric: MetricMode) => void;
 }) {
+  const t = usageI18n.useT();
   const active = sort.metric === metric;
   const next = nextUsageSort(sort, metric);
+  const metricText = metric === "tokens" ? t("tokens") : t("cost");
+  const nextDirectionText = next.direction === "descending" ? t("descending") : t("ascending");
+  const activeDirectionText = sort.direction === "descending" ? t("descending") : t("ascending");
   return (
     <button
       type="button"
       onClick={() => onSort(metric)}
-      aria-label={`Sort by ${metric}, ${next.direction}`}
-      title={`Sort ${next.direction === "descending" ? "highest" : "lowest"} first`}
+      aria-label={t("sortByMetricAria", { metric: metricText, direction: nextDirectionText })}
+      title={next.direction === "descending" ? t("sortHighestFirst") : t("sortLowestFirst")}
       className={`inline-flex min-h-8 items-center justify-end gap-1.5 rounded px-1 text-xs font-medium outline-none transition-colors duration-150 hover:bg-muted/50 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring active:scale-[0.97] [@media(pointer:coarse)]:min-h-11 ${active ? "text-foreground" : "text-muted-foreground"}`}
     >
-      {metric === "tokens" ? "Tokens" : "Cost"}
+      {metricText}
       <Icon name={active ? sort.direction === "descending" ? "ArrowDown" : "ArrowUp" : "ArrowUpDown"} className="size-3.5" aria-hidden="true" />
-      {active && <span className="sr-only">Sorted {sort.direction}</span>}
+      {active && <span className="sr-only">{t("sortedDirectionSr", { direction: activeDirectionText })}</span>}
     </button>
   );
 }
@@ -229,12 +235,14 @@ function BreakdownValue({ metric, row, totals, compactView = false }: {
   totals: { cost: number; processed: number; unknownTokens: number };
   compactView?: boolean;
 }) {
+  const t = usageI18n.useT();
   const unknownCost = row.unknown && row.cost === 0;
+  const shareText = percentage(metric === "tokens" ? row.tokens : row.cost, metric === "tokens" ? totals.processed : totals.cost);
   return (
     <div className={`min-w-0 tabular-nums ${compactView ? "" : "whitespace-nowrap"}`}>
       {compactView && (
         <div className="mb-1 text-[11px] text-muted-foreground">
-          {metric === "tokens" ? "Tokens" : "Cost"}
+          {metric === "tokens" ? t("tokens") : t("cost")}
         </div>
       )}
       <div className="break-words text-sm font-medium">
@@ -243,9 +251,13 @@ function BreakdownValue({ metric, row, totals, compactView = false }: {
       {(metric === "tokens" || !unknownCost) && (
         <div
           className="mt-0.5 text-[11px] font-normal text-muted-foreground"
-          title={metric === "cost" && totals.unknownTokens > 0 ? "Share of priced cost; usage with unknown pricing is excluded." : undefined}
+          title={metric === "cost" && totals.unknownTokens > 0 ? t("shareOfPricedCostTitle") : undefined}
         >
-          {percentage(metric === "tokens" ? row.tokens : row.cost, metric === "tokens" ? totals.processed : totals.cost)} of {compactView ? "total" : metric}
+          {compactView
+            ? t("percentOfTotal", { percent: shareText })
+            : metric === "tokens"
+              ? t("percentOfTokens", { percent: shareText })
+              : t("percentOfCost", { percent: shareText })}
         </div>
       )}
     </div>
@@ -256,22 +268,13 @@ function parseDay(day: string) {
   return new Date(`${day}T00:00:00Z`);
 }
 
-function formatDay(day: string, includeYear = false) {
-  return new Intl.DateTimeFormat(undefined, {
+function formatDay(day: string, includeYear = false, locale = "en") {
+  return new Intl.DateTimeFormat(locale, {
     month: "short",
     day: "numeric",
     ...(includeYear ? { year: "numeric" } : {}),
     timeZone: "UTC",
   }).format(parseDay(day));
-}
-
-function niceMaximum(value: number) {
-  if (value <= 0) return 1;
-  const roughStep = value / 4;
-  const magnitude = 10 ** Math.floor(Math.log10(roughStep));
-  const normalized = roughStep / magnitude;
-  const step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10) * magnitude;
-  return Math.ceil(value / step) * step;
 }
 
 function smoothPath(points: Array<{ x: number; y: number }>, top: number, bottom: number) {
@@ -300,7 +303,7 @@ function MachineFilter({
   fill = false,
   width = 180,
   contentWidth,
-  ariaLabel = "Filter usage by machine",
+  ariaLabel,
   triggerLabel,
 }: {
   value: string;
@@ -312,10 +315,11 @@ function MachineFilter({
   ariaLabel?: string;
   triggerLabel?: string;
 }) {
+  const t = usageI18n.useT();
   return (
     <Select value={value} onValueChange={onChange}>
       <SelectTrigger
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? t("filterByMachineAria")}
         className="h-8 border-border/70 bg-muted/20 px-2.5 py-0 text-xs font-medium shadow-none hover:bg-muted/40 data-[state=open]:bg-muted/40 [&>svg]:size-3.5 [&>svg]:opacity-60"
         style={{ width: fill ? "100%" : width }}
       >
@@ -406,243 +410,363 @@ function StatCard({
   );
 }
 
-function UsageChart({
-  records,
-  providers,
-  range,
-  mode,
-  groupBy,
-  compactView = false,
-}: {
-  records: UsageRecord[];
-  providers: Array<{ id: string; name: string }>;
-  range: Range;
-  mode: MetricMode;
-  groupBy: DimensionMode;
-  compactView?: boolean;
+// Two-period sparkline: the previous period is drawn dashed behind the current
+// one so a glance shows whether the recent shape sits above or below it.
+function TrendSparkline({ current, previous, color, className = "h-8" }: {
+  current: number[];
+  previous: number[];
+  color: string;
+  className?: string;
 }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [measuredWidth, setMeasuredWidth] = useState(980);
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
-  const width = Math.max(compactView ? 240 : 360, measuredWidth);
-  const height = compactView ? 250 : 322;
-  const inset = compactView
-    ? { top: 12, right: 4, bottom: 30, left: 58 }
-    : { top: 14, right: 8, bottom: 32, left: 62 };
-  const days = useMemo(() => rangeDays(range), [range]);
-  const totalsByKey = new Map<string, number>();
-
-  useEffect(() => {
-    const element = containerRef.current;
-    if (!element) return;
-    const updateWidth = () => setMeasuredWidth(element.clientWidth);
-    updateWidth();
-    const observer = new ResizeObserver(updateWidth);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  for (const record of records) {
-    const dimensionId = groupBy === "agent" ? record.agentId : record.modelProviderId;
-    const key = `${record.day}:${dimensionId}`;
-    const value = mode === "cost" ? record.costUsd : record.processedTokens;
-    totalsByKey.set(key, (totalsByKey.get(key) ?? 0) + value);
-  }
-
-  const series = providers.map((provider) => ({
-    ...provider,
-    values: days.map((day) => totalsByKey.get(`${day}:${provider.id}`) ?? 0),
+  const width = 100;
+  const height = 32;
+  const gradientId = useRef(`trend-${Math.random().toString(36).slice(2)}`);
+  const maximum = Math.max(1e-9, ...current, ...previous);
+  const toPoints = (values: number[]) => values.map((value, index) => ({
+    x: values.length > 1 ? (index / (values.length - 1)) * width : width / 2,
+    y: height - (value / maximum) * (height - 3) - 1.5,
   }));
-  const dailyTotals = days.map((_, dayIndex) => series.reduce((sum, item) => sum + item.values[dayIndex], 0));
-  const stackOrder = series
-    .map((item) => ({ ...item, total: item.values.reduce((sum, value) => sum + value, 0) }))
-    .sort((left, right) => left.total - right.total || left.name.localeCompare(right.name));
-  const cumulativeValues = days.map(() => 0);
-  const stackedSeries = stackOrder.map((item) => {
-    const lowerValues = [...cumulativeValues];
-    const upperValues = item.values.map((value, dayIndex) => {
-      cumulativeValues[dayIndex] += value;
-      return cumulativeValues[dayIndex];
-    });
-    return { ...item, lowerValues, upperValues };
-  });
-  const rawMaximum = Math.max(0, ...dailyTotals);
-  const maximum = niceMaximum(rawMaximum);
-  const chartWidth = width - inset.left - inset.right;
-  const chartHeight = height - inset.top - inset.bottom;
-  const x = (index: number) => inset.left + (index / Math.max(1, days.length - 1)) * chartWidth;
-  const y = (value: number) => inset.top + chartHeight - (value / maximum) * chartHeight;
-  const formatValue = mode === "cost" ? money : compact;
-
-  const updateHoverFromClientX = useCallback((clientX: number) => {
-    const svg = containerRef.current?.querySelector("svg");
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    const scaleX = rect.width > 0 ? width / rect.width : 1;
-    const localX = (clientX - rect.left) * scaleX;
-    const ratio = Math.min(1, Math.max(0, (localX - inset.left) / Math.max(1, chartWidth)));
-    setHoverIndex(Math.round(ratio * (days.length - 1)));
-  }, [width, inset.left, chartWidth, days.length]);
-
-  const hoverDay = hoverIndex !== null ? days[hoverIndex] : null;
-  const hoverSeries = hoverIndex !== null
-    ? series
-        .map((item) => ({ id: item.id, name: item.name, value: item.values[hoverIndex!] }))
-        .filter((item) => item.value > 0)
-        .sort((a, b) => b.value - a.value)
-    : [];
-  const hoverTotal = hoverIndex !== null ? dailyTotals[hoverIndex] : 0;
-  const tooltipLeft = hoverIndex !== null ? x(hoverIndex) : 0;
-  const tooltipOnRight = tooltipLeft < width * 0.6;
-
+  const currentLine = smoothPath(toPoints(current), 1.5, height - 1.5);
+  const previousLine = smoothPath(toPoints(previous), 1.5, height - 1.5);
+  const area = currentLine ? `${currentLine} L ${width} ${height} L 0 ${height} Z` : "";
   return (
-    <div ref={containerRef} className="relative min-w-0 overflow-hidden">
-      <svg
-        width={width}
-        height={height}
-        className="block max-w-full touch-pan-y"
-        role="img"
-        aria-label={`Daily ${mode} by ${groupBy}`}
-        onPointerMove={(event) => updateHoverFromClientX(event.clientX)}
-        onPointerDown={(event) => updateHoverFromClientX(event.clientX)}
-        onPointerLeave={() => setHoverIndex(null)}
-      >
-        <defs>
-          {providers.map((provider) => (
-            <linearGradient key={provider.id} id={`usage-area-${provider.id}`} x1="0" x2="0" y1="0" y2="1">
-              <stop offset="0%" stopColor={providerColor(provider.id)} stopOpacity="0.16" />
-              <stop offset="100%" stopColor={providerColor(provider.id)} stopOpacity="0" />
-            </linearGradient>
-          ))}
-          <clipPath id="usage-chart-clip">
-            <rect x={inset.left} y={inset.top} width={chartWidth} height={chartHeight} />
-          </clipPath>
-        </defs>
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
+      className={`w-full overflow-visible ${className}`}
+      role="presentation"
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id={gradientId.current} x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.22" />
+          <stop offset="100%" stopColor={color} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {area && <path d={area} fill={`url(#${gradientId.current})`} />}
+      {previousLine && (
+        <path
+          d={previousLine}
+          fill="none"
+          className="stroke-muted-foreground/50"
+          strokeWidth="1.5"
+          strokeDasharray="3 3"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+      {currentLine && (
+        <path
+          d={currentLine}
+          fill="none"
+          stroke={color}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+    </svg>
+  );
+}
 
-        {[0, 0.25, 0.5, 0.75, 1].map((step) => {
-          const value = maximum * step;
-          return (
-            <g key={step}>
-              <line
-                x1={inset.left}
-                x2={width - inset.right}
-                y1={y(value)}
-                y2={y(value)}
-                className="stroke-border/70"
-                strokeWidth="1"
-                vectorEffect="non-scaling-stroke"
-              />
-              <text x={inset.left - 10} y={y(value) + 4} textAnchor="end" className="fill-muted-foreground text-[11px] tabular-nums">
-                {formatValue(value)}
-              </text>
-            </g>
-          );
-        })}
+function formatChangeMagnitude(change: number) {
+  const magnitude = Math.abs(change) * 100;
+  return `${magnitude >= 10 ? magnitude.toFixed(0) : magnitude.toFixed(1)}%`;
+}
 
-        <g clipPath="url(#usage-chart-clip)">
-          {stackedSeries.map((item) => {
-            const upperPoints = item.upperValues.map((value, index) => ({ x: x(index), y: y(value) }));
-            const lowerPoints = item.lowerValues.map((value, index) => ({ x: x(index), y: y(value) })).reverse();
-            const upperLine = smoothPath(upperPoints, inset.top, inset.top + chartHeight);
-            const lowerLine = smoothPath(lowerPoints, inset.top, inset.top + chartHeight).replace(/^M/, "L");
-            const area = `${upperLine} ${lowerLine} Z`;
+function formatChange(change: number) {
+  return `${change < 0 ? "−" : "+"}${formatChangeMagnitude(change)}`;
+}
+
+function formatSharePoints(deltaShare: number, t: UsageTranslate) {
+  return t("sharePointsDelta", {
+    sign: deltaShare < 0 ? "−" : "+",
+    points: (Math.abs(deltaShare) * 100).toFixed(1),
+  });
+}
+
+function TrendBadge({ direction, label, title }: { direction: TrendDirection; label: string; title?: string }) {
+  const t = usageI18n.useT();
+  if (direction === "none") return null;
+  const icon = direction === "up" ? "ArrowUp" : direction === "down" ? "ArrowDown" : direction === "flat" ? "ArrowRight" : null;
+  return (
+    <span
+      title={direction === "unknown" ? t("unpricedTooltip") : title}
+      className={`inline-flex shrink-0 items-center gap-0.5 rounded-md bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums ${direction === "up" || direction === "down" ? "text-foreground" : "text-muted-foreground"}`}
+    >
+      {icon && <Icon name={icon} className="size-3" aria-hidden="true" />}
+      {label}
+    </span>
+  );
+}
+
+function trendBadgeLabel(series: Pick<TrendSeries, "direction" | "change">, t: UsageTranslate) {
+  if (series.direction === "new") return t("trendNew");
+  if (series.direction === "flat") return t("trendFlat");
+  if (series.direction === "unknown") return t("unknown");
+  return series.change === null ? "" : formatChange(series.change);
+}
+
+function TrendAmount({ series, metric }: { series: Pick<TrendSeries, "current" | "currentUnknown">; metric: TrendMetric }) {
+  return metric === "cost" ? <PricedCost cost={series.current} unknown={series.currentUnknown} /> : <>{compact(series.current)}</>;
+}
+
+function trendSummary(series: TrendSeries, period: TrendPeriod, t: UsageTranslate) {
+  switch (series.direction) {
+    case "up": return t("trendUpSummary", { change: formatChangeMagnitude(series.change ?? 0), period });
+    case "down": return t("trendDownSummary", { change: formatChangeMagnitude(series.change ?? 0), period });
+    case "flat": return t("trendFlatSummary", { period });
+    case "new": return t("trendNewSummary", { period });
+    case "unknown": return t("trendUnknownSummary");
+    default: return t("trendNoneSummary");
+  }
+}
+
+function TrendPreviousAmount({ series, metric }: { series: Pick<TrendSeries, "previous" | "previousUnknown">; metric: TrendMetric }) {
+  const t = usageI18n.useT();
+  if (metric === "tokens") return <>{t("previouslyValue", { value: compact(series.previous) })}</>;
+  return <>{t("previouslyPrefix")} <PricedCost cost={series.previous} unknown={series.previousUnknown} /></>;
+}
+
+function TrendCard({ title, detail, children }: { title: string; detail?: ReactNode; children: ReactNode }) {
+  return (
+    <div className={`flex min-w-0 flex-col p-4 sm:p-5 ${CARD_CLASSES}`}>
+      <div className="text-xs font-medium text-muted-foreground">{title}</div>
+      {detail && <div className="mt-0.5 text-[11px] text-muted-foreground/80">{detail}</div>}
+      {children}
+    </div>
+  );
+}
+
+// Reserves the logo footprint even when no brand mark exists so row text stays aligned.
+function TrendLogo({ id, name }: { id: string | null; name: string }) {
+  return (
+    <span className="flex size-[15px] shrink-0 items-center justify-center">
+      <ProviderLogo id={id} name={name} size="sm" />
+    </span>
+  );
+}
+
+function lowerBoundTitle(series: Pick<TrendSeries, "currentUnknown" | "previousUnknown">, t: UsageTranslate) {
+  return series.currentUnknown || series.previousUnknown ? t("unpricedTooltip") : undefined;
+}
+
+function TrendOverview({ series, period, metric }: { series: TrendSeries; period: TrendPeriod; metric: TrendMetric }) {
+  const t = usageI18n.useT();
+  return (
+    <TrendCard title={metric === "cost" ? t("totalCostLastNDays", { period }) : t("totalTokensLastNDays", { period })}>
+      <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <div className="truncate text-2xl font-semibold leading-8 tracking-tight tabular-nums">
+          <TrendAmount series={series} metric={metric} />
+        </div>
+        <TrendBadge direction={series.direction} label={trendBadgeLabel(series, t)} title={lowerBoundTitle(series, t)} />
+      </div>
+      <div className="mt-1 text-xs text-muted-foreground">{trendSummary(series, period, t)}</div>
+      <div className="mt-4 flex min-h-12 flex-1 flex-col justify-end">
+        <TrendSparkline current={series.currentDaily} previous={series.previousDaily} color={FALLBACK_PROVIDER_COLORS[0]} className="h-full min-h-12" />
+      </div>
+      <div className="mt-2 flex flex-wrap justify-between gap-x-3 text-[11px] text-muted-foreground">
+        <span className="tabular-nums">
+          {metric === "cost" ? <PricedCost cost={series.dailyAverage} unknown={series.currentUnknown} /> : compact(series.dailyAverage)} {t("perDay")} · <TrendPreviousAmount series={series} metric={metric} />
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="inline-block w-4 border-t-2 border-dashed border-muted-foreground/60" aria-hidden="true" />
+          {t("previousNDays", { period })}
+        </span>
+      </div>
+    </TrendCard>
+  );
+}
+
+const TREND_LIST_ROWS = 5;
+
+function TrendList({ title, items, metric, period, logoFor, bylineFor, compactView }: {
+  title: string;
+  items: TrendSeries[];
+  metric: TrendMetric;
+  period: TrendPeriod;
+  logoFor: (series: TrendSeries) => string | null;
+  bylineFor: (series: TrendSeries) => ReactNode;
+  compactView: boolean;
+}) {
+  const t = usageI18n.useT();
+  const visible = items.slice(0, TREND_LIST_ROWS);
+  const hidden = items.length - visible.length;
+  return (
+    <TrendCard title={title} detail={t("lastVsBefore", { period })}>
+      {visible.length === 0 ? (
+        <div className="mt-3 text-sm text-muted-foreground">{t("noUsageInWindow")}</div>
+      ) : (
+        <ul className="mt-2">
+          {visible.map((series) => {
+            const logoId = logoFor(series);
             return (
-              <path key={item.id} d={area} fill={`url(#usage-area-${item.id})`} />
+              <li key={series.key} className="flex items-center gap-3 border-t border-border/60 py-2.5 first:border-t-0">
+                <TrendLogo id={logoId} name={series.label} />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium" title={series.label}>{series.label}</div>
+                  <div className="truncate text-[11px] text-muted-foreground">{bylineFor(series)}</div>
+                </div>
+                {!compactView && series.current + series.previous > 0 && (
+                  <div className="w-16 shrink-0">
+                    <TrendSparkline current={series.currentDaily} previous={series.previousDaily} color={providerColor(logoId ?? series.key)} className="h-6" />
+                  </div>
+                )}
+                <div className="flex shrink-0 flex-col items-end gap-0.5">
+                  <span className="text-sm font-medium tabular-nums"><TrendAmount series={series} metric={metric} /></span>
+                  <TrendBadge direction={series.direction} label={trendBadgeLabel(series, t)} title={lowerBoundTitle(series, t)} />
+                </div>
+              </li>
             );
           })}
-          <path
-            d={smoothPath(dailyTotals.map((value, index) => ({ x: x(index), y: y(value) })), inset.top, inset.top + chartHeight)}
-            fill="none"
-            className="stroke-foreground/55"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            vectorEffect="non-scaling-stroke"
-          />
-          {/* Paint lower boundaries last so a zero-height layer cannot cover them. */}
-          {[...stackedSeries].reverse().map((item) => (
-            <path
-              key={item.id}
-              d={smoothPath(item.upperValues.map((value, index) => ({ x: x(index), y: y(value) })), inset.top, inset.top + chartHeight)}
-              fill="none"
-              stroke={providerColor(item.id)}
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-        </g>
-
-        {hoverIndex !== null && (
-          <g pointerEvents="none">
-            <line
-              x1={x(hoverIndex)}
-              x2={x(hoverIndex)}
-              y1={inset.top}
-              y2={inset.top + chartHeight}
-              className="stroke-foreground/25"
-              strokeWidth="1"
-              vectorEffect="non-scaling-stroke"
-            />
-            {stackedSeries.filter((item) => item.values[hoverIndex] > 0).map((item) => (
-              <circle
-                key={item.id}
-                cx={x(hoverIndex)}
-                cy={y(item.upperValues[hoverIndex])}
-                r="3.5"
-                fill={providerColor(item.id)}
-                stroke="var(--background)"
-                strokeWidth="1.5"
-              />
-            ))}
-          </g>
-        )}
-
-        {[0, Math.floor((days.length - 1) / 2), days.length - 1].map((index, labelIndex) => (
-          <text
-            key={`${days[index]}:${labelIndex}`}
-            x={x(index)}
-            y={height - 7}
-            textAnchor={labelIndex === 0 ? "start" : labelIndex === 2 ? "end" : "middle"}
-            className="fill-muted-foreground text-[11px] tabular-nums"
-          >
-            {formatDay(days[index])}
-          </text>
-        ))}
-      </svg>
-
-      {hoverIndex !== null && hoverDay && (
-        <div
-          className="pointer-events-none absolute top-2 z-10 min-w-[140px] max-w-[220px] rounded-lg border border-border/70 bg-popover px-2.5 py-2 text-xs shadow-md"
-          style={{
-            left: tooltipOnRight ? Math.min(tooltipLeft + 12, width - 12) : undefined,
-            right: tooltipOnRight ? undefined : Math.max(width - tooltipLeft + 12, 12),
-          }}
-        >
-          <div className="font-medium text-foreground">{formatDay(hoverDay, true)}</div>
-          <div className="mt-1.5 flex items-center justify-between gap-3 border-b border-border/60 pb-1.5 font-medium">
-            <span>Total</span>
-            <span className="tabular-nums">{formatValue(hoverTotal)}</span>
-          </div>
-          {hoverSeries.length === 0 ? (
-            <div className="mt-1 text-muted-foreground">No usage</div>
-          ) : (
-            <div className="mt-1.5 space-y-1">
-              {hoverSeries.slice(0, 6).map((item) => (
-                <div key={item.id} className="flex items-center justify-between gap-3">
-                  <span className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
-                    <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(item.id) }} />
-                    <span className="truncate">{item.name}</span>
-                  </span>
-                  <span className="shrink-0 tabular-nums text-foreground">{formatValue(item.value)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        </ul>
       )}
-    </div>
+      {hidden > 0 && <div className="mt-1 text-[11px] text-muted-foreground">{t("moreWithLessUsage", { count: hidden })}</div>}
+    </TrendCard>
+  );
+}
+
+function mixBadgeLabel(item: TrendMixShift, t: UsageTranslate) {
+  if (item.direction === "new") return t("trendNew");
+  if (item.direction === "flat") return t("trendFlat");
+  if (item.direction === "unknown") return t("unknown");
+  return formatSharePoints(item.deltaShare, t);
+}
+
+function TrendMix({ items, period, metric }: { items: TrendMixShift[]; period: TrendPeriod; metric: TrendMetric }) {
+  const t = usageI18n.useT();
+  return (
+    <TrendCard
+      title={t("modelPreference")}
+      detail={metric === "cost" ? t("modelPreferenceDetailCost", { period }) : t("modelPreferenceDetailTokens", { period })}
+    >
+      {items.length === 0 ? (
+        <div className="mt-3 text-sm text-muted-foreground">{t("noUsageInWindow")}</div>
+      ) : (
+        <ul className="mt-2">
+          {items.map((item) => {
+            const other = item.key === MIX_OTHER_KEY;
+            const logoId = other ? null : modelLogoId(item.label) ?? item.providerId;
+            const currentUnknown = isUnknownValue(item.current, item.currentUnknown);
+            const smallerModelsLabel = item.otherCount === 1
+              ? t("smallerModelSingular", { count: item.otherCount })
+              : t("smallerModelPlural", { count: item.otherCount });
+            return (
+              <li key={item.key} className="border-t border-border/60 py-2.5 first:border-t-0">
+                <div className="flex items-center gap-2.5">
+                  <TrendLogo id={logoId} name={item.label} />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium" title={other ? t("otherWithCount", { count: item.otherCount }) : item.label}>
+                    {other ? t("otherWithCount", { count: item.otherCount }) : item.label}
+                  </span>
+                  <span className="shrink-0 text-sm tabular-nums" title={item.currentUnknown ? t("unpricedTooltip") : undefined}>
+                    {currentUnknown ? t("unknown") : `${(item.currentShare * 100).toFixed(1)}%${item.currentUnknown ? "+" : ""}`}
+                  </span>
+                  <TrendBadge
+                    direction={item.direction}
+                    label={mixBadgeLabel(item, t)}
+                    title={item.direction === "new" || item.direction === "unknown" ? undefined : t("wasShareBefore", { share: (item.previousShare * 100).toFixed(1), period })}
+                  />
+                </div>
+                <div className="relative mt-2 h-1.5 overflow-visible rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full transition-[width] duration-500 ease-out motion-reduce:transition-none"
+                    style={{
+                      width: `${item.currentShare * 100}%`,
+                      minWidth: item.currentShare > 0 ? 3 : 0,
+                      backgroundColor: other ? "var(--muted-foreground)" : providerColor(logoId ?? item.key),
+                      opacity: other ? 0.5 : 1,
+                    }}
+                  />
+                  {item.previousShare > 0 && (
+                    <span
+                      className="absolute -top-0.5 h-2.5 w-0.5 rounded-full bg-foreground/60"
+                      style={{ left: `calc(${item.previousShare * 100}% - 1px)` }}
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                <div className="mt-1.5 truncate text-[11px] text-muted-foreground">
+                  {other
+                    ? `${smallerModelsLabel} · ${item.agents.join(", ")}`
+                    : [item.providerName, item.agents.join(", ")].filter(Boolean).join(" · ")}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </TrendCard>
+  );
+}
+
+function UsageTrendsSection({ records, compactView, stackedView }: {
+  records: UsageRecord[];
+  compactView: boolean;
+  stackedView: boolean;
+}) {
+  const t = usageI18n.useT();
+  const [period, setPeriod] = useState<TrendPeriod>(7);
+  const [metric, setMetric] = useState<TrendMetric>("tokens");
+  const available = useMemo(() => hasTrendUsage(records), [records]);
+  const trends = useMemo(() => buildUsageTrends(records, { period, metric }), [records, period, metric]);
+  if (!available) return null;
+  return (
+    <section aria-label={t("usageTrendsAria")} className="min-w-0">
+      <div className={compactView ? "space-y-2" : "flex flex-wrap items-center justify-between gap-x-4 gap-y-2"}>
+        <div className="mr-auto min-w-0">
+          <h2 className="text-sm font-semibold">{t("trends")}</h2>
+          <p className="text-xs text-muted-foreground">{t("trendsSubtitle", { period })}</p>
+        </div>
+        <div className={`flex items-center gap-2 ${compactView ? "w-full" : "flex-wrap"}`}>
+          <ToggleGroup
+            value={period}
+            onChange={setPeriod}
+            label={t("trendPeriodAria")}
+            fill={compactView}
+            options={[{ value: 7, label: t("nDays", { days: 7 }) }, { value: 30, label: t("nDays", { days: 30 }) }]}
+          />
+          <ToggleGroup
+            value={metric}
+            onChange={setMetric}
+            label={t("trendValueAria")}
+            fill={compactView}
+            options={[{ value: "tokens", label: t("tokens") }, { value: "cost", label: t("cost") }]}
+          />
+        </div>
+      </div>
+      {trends.total.direction === "none" ? (
+        <div className={`mt-3 p-4 text-sm text-muted-foreground sm:p-5 ${CARD_CLASSES}`}>
+          {metric === "cost"
+            ? t("noTrendCostWindow", { days: period * 2 })
+            : t("noTrendUsageWindow", { days: period * 2 })}
+          {period === 7 ? ` ${t("switchTo30DaysHint")}` : ""}
+        </div>
+      ) : (
+      <div className={`mt-3 grid gap-3 sm:gap-4 ${stackedView ? "" : "grid-cols-2"}`}>
+        <TrendOverview series={trends.total} period={period} metric={metric} />
+        <TrendMix items={trends.mix} period={period} metric={metric} />
+        <TrendList
+          title={t("byAgent")}
+          items={trends.agents}
+          metric={metric}
+          period={period}
+          compactView={compactView}
+          logoFor={(series) => series.agentId}
+          bylineFor={(series) => <TrendPreviousAmount series={series} metric={metric} />}
+        />
+        <TrendList
+          title={t("byModel")}
+          items={trends.models}
+          metric={metric}
+          period={period}
+          compactView={compactView}
+          logoFor={(series) => modelLogoId(series.label) ?? series.providerId}
+          bylineFor={(series) => [series.providerName, series.agents.join(", ")].filter(Boolean).join(" · ")}
+        />
+      </div>
+      )}
+    </section>
   );
 }
 
@@ -650,24 +774,29 @@ function ProviderShareRow({
   item,
   mode,
   total,
+  range,
 }: {
-  item: { id: string; name: string; cost: number; tokens: number; unknown?: boolean };
+  item: ChartSeries & { cacheRate?: CacheHitRateGroup };
   mode: MetricMode;
   total: number;
+  range: Range;
 }) {
+  const t = usageI18n.useT();
   const value = mode === "cost" ? item.cost : item.tokens;
   const share = total > 0 ? (value / total) * 100 : 0;
+  const identity = <><ProviderLogo id={item.id.startsWith("model:") ? modelLogoId(item.name) : item.id} name={item.name} size="md" /><span className="truncate">{item.name}</span></>;
   return (
     <div className="min-w-0">
       <div className="flex items-center justify-between gap-4 text-sm">
-        <span className="flex min-w-0 items-center gap-2.5 font-medium">
-          <ProviderLogo id={item.id} name={item.name} size="md" />
-          <span className="truncate">{item.name}</span>
-        </span>
+        {item.models.length ? <AgentModelTooltip series={item} metric={mode} periodDays={range} formatValue={mode === "cost" ? money : compact}>
+          <button type="button" className="flex min-w-0 items-center gap-2.5 rounded text-left font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label={t("agentModelUsageSummaryAria", { name: item.name })}>
+            {identity}
+          </button>
+        </AgentModelTooltip> : <span className="flex min-w-0 items-center gap-2.5 font-medium">{identity}</span>}
         <span className="shrink-0 tabular-nums">
           {mode === "cost"
             ? <PricedCost cost={item.cost} unknown={item.unknown} />
-            : <>{compact(item.tokens)}<span className="font-normal text-muted-foreground"> tokens</span></>}
+            : <>{compact(item.tokens)}<span className="font-normal text-muted-foreground"> {t("tokensSuffix")}</span></>}
         </span>
       </div>
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted">
@@ -682,30 +811,43 @@ function ProviderShareRow({
       </div>
       <div className="mt-2 text-xs text-muted-foreground">
         {mode === "cost"
-          ? <>{percentage(item.cost, total)} of cost · {compact(item.tokens)} tokens</>
+          ? <>{t("ofCost", { percent: percentage(item.cost, total) })} · {t("tokensUnit", { count: compact(item.tokens) })}{item.cacheRate && <> · <CacheRateValue item={item.cacheRate} /> {t("cacheHitSuffix")}</>}</>
           : item.unknown && item.cost === 0
-            ? <>{percentage(item.tokens, total)} of tokens · <span title="Some usage has no recorded cost or known catalog rate; totals exclude that usage.">cost unknown</span></>
-            : <>{percentage(item.tokens, total)} of tokens · <PricedCost cost={item.cost} unknown={item.unknown} /></>}
+            ? <>{t("ofTokens", { percent: percentage(item.tokens, total) })} · <span title={t("unpricedTooltip")}>{t("costUnknown")}</span>{item.cacheRate && <> · <CacheRateValue item={item.cacheRate} /> {t("cacheHitSuffix")}</>}</>
+            : <>{t("ofTokens", { percent: percentage(item.tokens, total) })} · <PricedCost cost={item.cost} unknown={item.unknown} />{item.cacheRate && <> · <CacheRateValue item={item.cacheRate} /> {t("cacheHitSuffix")}</>}</>}
       </div>
     </div>
   );
 }
 
-function ChartLegend({ providers }: { providers: Array<{ id: string; name: string }> }) {
-  if (providers.length === 0) return null;
+function CacheRateValue({ item }: { item: CacheHitRateGroup }) {
+  const t = usageI18n.useT();
   return (
-    <div
-      aria-label="Chart series"
-      className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground"
+    <span
+      className="font-medium tabular-nums"
+      title={item.rate === null ? t("cacheRateUnknownTitle") : t("cacheRateFormulaTitle")}
     >
-      {providers.map((item) => (
-        <span key={item.id} className="flex items-center gap-1.5 whitespace-nowrap">
-          <ProviderLogo id={item.id} name={item.name} size="sm" />
-          {item.name}
-        </span>
-      ))}
-    </div>
+      {item.rate === null ? t("unknown") : `${(item.rate * 100).toFixed(1)}%`}
+    </span>
   );
+}
+
+function RowBadge({ children }: { children: React.ReactNode }) {
+  return <span className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">{children}</span>;
+}
+
+function ChartLegend({ providers, mode, range }: { providers: ChartSeries[]; mode: MetricMode; range: Range }) {
+  const t = usageI18n.useT();
+  if (providers.length === 0) return null;
+  return <div aria-label={t("chartSeriesAria")} className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+    {providers.map(item => {
+      const label = <>{item.id.startsWith("model:") ? <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: providerColor(item.id) }} /> : <ProviderLogo id={item.id} name={item.name} size="sm" />}{item.name}</>;
+      if (!item.models.length) return <span key={item.id} className="flex items-center gap-1.5 whitespace-nowrap">{label}</span>;
+      return <AgentModelTooltip key={item.id} series={item} metric={mode} periodDays={range} formatValue={mode === "cost" ? money : compact}>
+        <button type="button" className="flex items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring" aria-label={t("agentModelUsageAria", { name: item.name })}>{label}</button>
+      </AgentModelTooltip>;
+    })}
+  </div>;
 }
 
 const CARD_CLASSES = "rounded-xl border border-border/70 bg-muted/[0.08]";
@@ -725,6 +867,7 @@ function AgentCell({
   mode: MetricMode;
   showLogo?: boolean;
 }) {
+  const t = usageI18n.useT();
   return (
     <span className="inline-flex min-w-0 max-w-full items-center gap-2 text-muted-foreground">
       {showLogo && <ProviderLogo id={agentId} name={agent} size="sm" />}
@@ -735,14 +878,16 @@ function AgentCell({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                aria-label={`${others.length} more ${others.length === 1 ? "agent" : "agents"}`}
+                aria-label={others.length === 1
+                  ? t("moreAgentsSingularAria", { count: others.length })
+                  : t("moreAgentsPluralAria", { count: others.length })}
                 className="shrink-0 rounded border border-border/60 bg-muted/40 px-1 py-0.5 text-[10px] font-medium leading-none tabular-nums text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 +{others.length}
               </button>
             </TooltipTrigger>
             <TooltipContent side="top">
-              <div className="font-medium text-foreground/90">Also used here</div>
+              <div className="font-medium text-foreground/90">{t("alsoUsedHere")}</div>
               <div className="mt-1 space-y-0.5">
                 {others.map((item) => (
                   <div key={item.id} className="flex items-center justify-between gap-3">
@@ -750,7 +895,7 @@ function AgentCell({
                       <ProviderLogo id={item.id} name={item.name} size="sm" />
                       <span className="truncate">{item.name}</span>
                     </span>
-                    <span className="shrink-0 tabular-nums">{mode === "cost" ? <PricedCost cost={item.cost} unknown={item.unknown} /> : `${compact(item.tokens)} tokens`}</span>
+                    <span className="shrink-0 tabular-nums">{mode === "cost" ? <PricedCost cost={item.cost} unknown={item.unknown} /> : t("tokensUnit", { count: compact(item.tokens) })}</span>
                   </div>
                 ))}
               </div>
@@ -763,6 +908,7 @@ function AgentCell({
 }
 
 function UsageLimitsToggle({ compact = false }: { compact?: boolean }) {
+  const t = usageI18n.useT();
   const toolbar = useUsageToolbar();
 
   return (
@@ -770,18 +916,19 @@ function UsageLimitsToggle({ compact = false }: { compact?: boolean }) {
       <Checkbox
         checked={toolbar.showUsageLimits}
         onCheckedChange={(checked) => rememberShowUsageLimits(checked === true)}
-        aria-label="View usage limits"
+        aria-label={t("viewUsageLimits")}
       />
-      <span>{compact ? "View limits" : "View usage limits"}</span>
+      <span>{compact ? t("viewLimitsCompact") : t("viewUsageLimits")}</span>
     </label>
   );
 }
 
 function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
+  const t = usageI18n.useT();
   const toolbar = useUsageToolbar();
   const inBody = placement === "body";
   const selectedMachineLabel = toolbar.machine === "all"
-    ? "All machines"
+    ? t("allMachines")
     : toolbar.machines.find((item) => item.id === toolbar.machine)?.name;
 
   const rangeSelect = (
@@ -789,11 +936,11 @@ function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
       <MachineFilter
         value={String(toolbar.range)}
         onChange={(value) => updateUsageToolbar({ range: Number(value) as Range })}
-        ariaLabel="Usage duration"
+        ariaLabel={t("usageDurationAria")}
         contentWidth={148}
         fill
-        triggerLabel={`Last ${toolbar.range} days`}
-        options={[7, 30, 90].map((value) => ({ value: String(value), label: `Last ${value} days` }))}
+        triggerLabel={t("lastNDays", { days: toolbar.range })}
+        options={usageRanges.map((value) => ({ value: String(value), label: t("lastNDays", { days: value }) }))}
       />
     </div>
   );
@@ -802,11 +949,11 @@ function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
       <MachineFilter
         value={toolbar.machine}
         onChange={(machine) => updateUsageToolbar({ machine })}
-        ariaLabel="Filter usage by machine"
+        ariaLabel={t("filterByMachineAria")}
         contentWidth={240}
         fill
         triggerLabel={selectedMachineLabel}
-        options={[{ value: "all", label: "All machines" }, ...toolbar.machines.map((item) => ({ value: item.id, label: item.name }))]}
+        options={[{ value: "all", label: t("allMachines") }, ...toolbar.machines.map((item) => ({ value: item.id, label: item.name }))]}
       />
     </div>
   );
@@ -821,7 +968,7 @@ function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
     );
   }
   return (
-    <section aria-label="Usage filters" className="min-w-0">
+    <section aria-label={t("usageFiltersAria")} className="min-w-0">
       <div className="grid min-w-0 grid-cols-[minmax(112px,0.72fr)_minmax(0,1.28fr)] gap-2">
         {rangeSelect}
         {machineSelect}
@@ -831,6 +978,7 @@ function UsageToolbarControls({ placement }: { placement: "header" | "body" }) {
 }
 
 function UsageSyncButton() {
+  const { locale, t } = usageI18n.useI18n();
   const toolbar = useUsageToolbar();
 
   return (
@@ -838,8 +986,8 @@ function UsageSyncButton() {
       type="button"
       onClick={() => usageToolbarSync?.()}
       disabled={toolbar.syncing || !usageToolbarSync}
-      aria-label="Sync usage now"
-      title={toolbar.lastSyncedAt ? `Last synced ${new Date(toolbar.lastSyncedAt).toLocaleString()}` : "Sync usage now"}
+      aria-label={t("syncUsageNow")}
+      title={toolbar.lastSyncedAt ? t("lastSyncedAt", { time: new Date(toolbar.lastSyncedAt).toLocaleString(locale) }) : t("syncUsageNow")}
       className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-border/70 text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-foreground active:scale-[0.96] disabled:cursor-wait disabled:opacity-50"
     >
       <Icon name="RotateCcw" className={`size-4 ${toolbar.syncing ? "animate-spin" : ""}`} aria-hidden="true" />
@@ -876,6 +1024,7 @@ function UsageResponsiveControls() {
 }
 
 function UsageDashboard() {
+  const { locale, t } = usageI18n.useI18n();
   const rpc = useRpc<typeof rpcContract>();
   const realtimeState = useRealtimeConnectionState();
   const navigation = useSidebarNavigation();
@@ -894,10 +1043,13 @@ function UsageDashboard() {
   const { range, machine, showUsageLimits } = useUsageToolbar();
   const [trackedOnly, setTrackedOnly] = useState(false);
   const [chartGroup, setChartGroup] = useState<DimensionMode>("agent");
+  const [chartScale, setChartScale] = useState<ChartScale>("usage");
   const [chartMode, setChartMode] = useState<MetricMode>("tokens");
   const [breakdownSort, setBreakdownSort] = useState<UsageSort>({ metric: "tokens", direction: "descending" });
   const [breakdownMode, setBreakdownMode] = useState<BreakdownMode>("model");
+  const [cacheHitRateMode, setCacheHitRateMode] = useState<CacheHitRateMode>("agent");
   const [mobileSection, setMobileSection] = useState<"chart" | "breakdown">("chart");
+  const [cacheHitRatePage, setCacheHitRatePage] = useState(1);
   const [breakdownPage, setBreakdownPage] = useState(1);
   const [syncRequested, setSyncRequested] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
@@ -940,7 +1092,7 @@ function UsageDashboard() {
       setQuotaHistory({});
       // Retry the reset refresh on the next return unless another reset replaced it.
       if (refreshPoolAccountId && !refreshAfterReset.current) refreshAfterReset.current = { poolAccountId: refreshPoolAccountId };
-      setProviderLimitsError(`Couldn’t refresh usage limits: ${reason instanceof Error ? reason.message : String(reason)}`);
+      setProviderLimitsError(usageI18n.t("couldNotRefreshUsageLimits", { error: reason instanceof Error ? reason.message : String(reason) }));
     } finally {
       if (providerLimitsRequestId.current === requestId) setProviderLimitsLoading(false);
     }
@@ -1021,8 +1173,8 @@ function UsageDashboard() {
     return () => window.clearTimeout(timer);
   }, [data, load]);
 
-  const stopped = useMemo(() => new Set(data?.agents.filter(agent => agent.status === "stopped").map(agent => agent.id)), [data]);
-  const hasStoppedHistory = data?.records.some(row => stopped.has(row.agentId));
+  const stopped = useMemo(() => new Set(data?.agents.filter((agent) => agent.status === "stopped").map((agent) => agent.id)), [data]);
+  const hasStoppedHistory = data?.records.some((row) => stopped.has(row.agentId));
   const rows = useMemo(() => {
     if (!data) return [];
     const days = rangeDays(range);
@@ -1035,6 +1187,14 @@ function UsageDashboard() {
       (!trackedOnly || !stopped.has(row.agentId)) && row.day >= cutoffDay && row.day <= latestDay
       && (machine === "all" || row.machineId === machine));
   }, [data, machine, range, trackedOnly, stopped]);
+
+  // Trends compare two equal windows ending today, so they read the full
+  // retained history rather than the range-bounded rows.
+  const trendRecords = useMemo(() => {
+    if (!data) return [];
+    return data.records.filter((row) =>
+      (!trackedOnly || !stopped.has(row.agentId)) && (machine === "all" || row.machineId === machine));
+  }, [data, machine, trackedOnly, stopped]);
 
   const totals = useMemo(() => rows.reduce((sum, row) => ({
     cost: sum.cost + row.costUsd,
@@ -1069,9 +1229,13 @@ function UsageDashboard() {
     };
   }, [rows, range]);
 
+  const modelCacheHitRates = useMemo(() => new Map(
+    cacheHitRateGroups(rows, "model").map((item) => [`${item.agentId}\0${item.modelProviderId}\0${item.model}`, item]),
+  ), [rows]);
+
   type BreakdownRow = {
     key: string; label: string; agent: string; agentId: string; provider: string; providerId: string;
-    cost: number; tokens: number; unknown?: boolean;
+    cost: number; tokens: number; unknown?: boolean; cacheRate?: CacheHitRateGroup;
     // Only project rows fold several agents into one badge; the folded ones are
     // listed here so the `+N` suffix can name them on hover.
     otherAgents?: Array<{ id: string; name: string; cost: number; tokens: number; unknown?: boolean }>;
@@ -1095,14 +1259,19 @@ function UsageDashboard() {
     const map = new Map<string, BreakdownRow>();
     for (const row of rows) {
       const key = `${row.agentId}:${row.modelProviderId}:${row.model}`;
-      const current: BreakdownRow = map.get(key) ?? { key, label: row.model === "codex-unknown" ? "Unknown" : row.model, agent: row.agentName, agentId: row.agentId, provider: row.modelProviderName, providerId: row.modelProviderId, cost: 0, tokens: 0 };
+      const current: BreakdownRow = map.get(key) ?? {
+        key, label: row.model === "codex-unknown" ? t("unknown") : row.model,
+        agent: row.agentName, agentId: row.agentId, provider: row.modelProviderName,
+        providerId: row.modelProviderId, cost: 0, tokens: 0,
+        cacheRate: modelCacheHitRates.get(`${row.agentId}\0${row.modelProviderId}\0${row.model}`),
+      };
       current.unknown = current.unknown || row.pricingStatus === "unknown";
       current.cost += row.costUsd;
       current.tokens += row.processedTokens;
       map.set(key, current);
     }
     return [...map.values()];
-  }, [rows]);
+  }, [rows, modelCacheHitRates, t]);
 
   // Projects can be worked on from several agents and providers, so a row keeps
   // the dominant one by the active metric for its badge instead of claiming a
@@ -1142,17 +1311,27 @@ function UsageDashboard() {
   const dayBreakdown = useMemo(() => {
     const map = new Map<string, BreakdownRow>();
     for (const row of rows) {
-      const current: BreakdownRow = map.get(row.day) ?? { key: row.day, label: formatDay(row.day, true), agent: "All agents", agentId: "all", provider: "All providers", providerId: "all", cost: 0, tokens: 0 };
+      const current: BreakdownRow = map.get(row.day) ?? { key: row.day, label: formatDay(row.day, true, locale), agent: t("allAgents"), agentId: "all", provider: t("allProviders"), providerId: "all", cost: 0, tokens: 0 };
       current.unknown = current.unknown || row.pricingStatus === "unknown";
       current.cost += row.costUsd;
       current.tokens += row.processedTokens;
       map.set(row.day, current);
     }
     return [...map.values()].sort((a, b) => b.key.localeCompare(a.key));
-  }, [rows]);
+  }, [rows, locale, t]);
 
   const days = useMemo(() => rangeDays(range), [range]);
 
+  const breakdownRows = breakdownMode === "model" ? modelBreakdown
+    : breakdownMode === "project" ? projectBreakdown
+    : dayBreakdown;
+  const breakdown = useMemo(
+    () => [...breakdownRows].sort((a, b) => compareUsage(a, b, breakdownSort)),
+    [breakdownRows, breakdownSort],
+  );
+  const cacheHitRates = useMemo(() => cacheHitRateGroups(rows, cacheHitRateMode), [rows, cacheHitRateMode]);
+
+  useEffect(() => setCacheHitRatePage(1), [cacheHitRateMode, machine, range, trackedOnly]);
   useEffect(() => setBreakdownPage(1), [breakdownMode, machine, range, trackedOnly]);
 
   useEffect(() => {
@@ -1166,7 +1345,7 @@ function UsageDashboard() {
   }, [data]);
 
   if (error && !data) {
-    return <div className="flex h-full items-center justify-center p-8 text-sm text-destructive">Could not load usage: {error}</div>;
+    return <div className="flex h-full items-center justify-center p-8 text-sm text-destructive">{t("couldNotLoadUsage", { error })}</div>;
   }
   if (!data || shouldShowInitialUsageLoading(data.sync)) {
     return <UsageDashboardSkeleton />;
@@ -1175,8 +1354,8 @@ function UsageDashboard() {
     return (
       <div className="flex h-full items-center justify-center p-8 text-center">
         <div className="max-w-md">
-          <div className="text-sm font-medium">Usage couldn’t be collected</div>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">{data.sync.error ?? "The initial machine scan failed."}</p>
+          <div className="text-sm font-medium">{t("usageCouldNotBeCollected")}</div>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">{data.sync.error ?? t("initialMachineScanFailed")}</p>
           <button
             type="button"
             onClick={sync}
@@ -1184,64 +1363,61 @@ function UsageDashboard() {
             className="mt-4 inline-flex h-8 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-medium transition-colors hover:bg-muted/50 disabled:pointer-events-none disabled:opacity-50"
           >
             <Icon name="RotateCcw" className={`size-4 ${syncing ? "animate-spin" : ""}`} aria-hidden="true" />
-            Try again
+            {t("tryAgain")}
           </button>
         </div>
       </div>
     );
   }
 
-  const usedAgentIds = new Set(rows.map((row) => row.agentId));
-  const usedProviderIds = new Set(rows.map((row) => row.modelProviderId));
-  const activeAgents = data.agents.filter((item) => usedAgentIds.has(item.id));
-  const activeModelProviders = data.modelProviders.filter((item) => usedProviderIds.has(item.id));
-  const activeProviders = chartGroup === "agent" ? activeAgents : activeModelProviders;
-  // A single dimension control (next to the chart) drives both the chart and
-  // the share rows so the agent/provider tabs never repeat; the shared
-  // cost/tokens metric sets their sort order and primary value the same way.
-  const shareDimension = chartGroup;
-  const shareDimensions = shareDimension === "agent" ? activeAgents : activeModelProviders;
-  const providerTotals = shareDimensions.map((item) => {
-    const dimensionRows = rows.filter((row) => (shareDimension === "agent" ? row.agentId : row.modelProviderId) === item.id);
-    return {
-      ...item,
-      cost: dimensionRows.reduce((sum, row) => sum + row.costUsd, 0),
-      tokens: dimensionRows.reduce((sum, row) => sum + row.processedTokens, 0),
-      unknown: dimensionRows.some((row) => row.pricingStatus === "unknown"),
-    };
-  }).sort(byChartMetric);
+  const chartSeries = buildUsageChart(rows, days, chartGroup, chartMode);
+  const activeProviders = chartSeries;
+  const mergedCacheRates = new Map(cacheHitRateGroups(rows.map(row => {
+    const group = chartAgent(row.agentId, row.agentName);
+    return { ...row, agentId: group.id, agentName: group.name };
+  }), "agent").map(item => [item.agentId, item]));
+  const providerTotals = chartSeries.map(item => ({
+    ...item,
+    cacheRate: chartGroup === "agent" ? mergedCacheRates.get(item.id) : undefined,
+  })).sort(byChartMetric);
   const metricTotal = chartMode === "cost" ? totals.cost : totals.processed;
   const visibleMachines = data.machines.filter((item) => machine === "all" || item.id === machine);
   const visibleSources = data.sources.filter((source) => machine === "all" || source.machineId === machine);
-  const sourceIssueMessage = getSourceIssueMessage(visibleMachines, visibleSources);
+  const sourceIssueMessage = getSourceIssueMessage(visibleMachines, visibleSources, locale);
   const refreshError = usageRefreshError(data.sync, error);
   const dataWarning =
     refreshError
       ? {
-          title: "Usage couldn’t be refreshed.",
-          detail: `Showing the last available data${data.lastSyncedAt ? ` from ${new Date(data.lastSyncedAt).toLocaleString()}` : ""}. ${refreshError}${sourceIssueMessage && rows.length > 0 ? ` ${sourceIssueMessage}` : ""}`,
+          title: t("usageCouldNotBeRefreshed"),
+          detail: `${data.lastSyncedAt ? t("showingLastAvailableDataFrom", { time: new Date(data.lastSyncedAt).toLocaleString(locale) }) : t("showingLastAvailableData")} ${refreshError}${sourceIssueMessage && rows.length > 0 ? ` ${sourceIssueMessage}` : ""}`,
         }
       : sourceIssueMessage && rows.length > 0
-        ? { title: "Some usage history is unavailable.", detail: sourceIssueMessage }
+        ? { title: t("someUsageHistoryUnavailable"), detail: sourceIssueMessage }
         : null;
   const emptyView = getEmptyUsageView({
     machines: visibleMachines,
     sources: visibleSources,
     hasRecordsOutsideView: data.records.some((record) => machine === "all" || record.machineId === machine),
+    locale,
   });
-  const breakdownRows = breakdownMode === "model" ? modelBreakdown
-    : breakdownMode === "project" ? projectBreakdown
-    : dayBreakdown;
-  const breakdown = [...breakdownRows].sort((a, b) => compareUsage(a, b, breakdownSort));
+  const paginatedCacheHitRates = paginateItems(cacheHitRates, cacheHitRatePage, BREAKDOWN_PAGE_SIZE);
   const paginatedBreakdown = paginateItems(breakdown, breakdownPage, BREAKDOWN_PAGE_SIZE);
   const activeDays = new Set(rows.map((row) => row.day)).size;
   const visibleProviderLimits = providerLimits.filter((limit) => isLimitVisibleOnMachine(limit, machine));
+  const dailyChartHeading = chartMode === "cost"
+    ? chartScale === "share" ? t("dailyCostShare") : t("dailyCostUsage")
+    : chartScale === "share" ? t("dailyTokenShare") : t("dailyTokenUsage");
+  const chartGroupAriaLabel = chartGroup === "agent" ? t("agents") : chartGroup === "model" ? t("models") : t("providers");
+  const dailyChartAriaLabel = t("dailyMetricByGroupAria", {
+    metric: chartMode === "cost" ? t("cost") : t("tokens"),
+    group: chartGroupAriaLabel,
+  });
 
   const metrics = [
-    { label: "Processed tokens", value: compact(totals.processed), detail: `${compact(totals.processed / Math.max(1, activeDays))} per active day`, values: dailySeries.processed, color: FALLBACK_PROVIDER_COLORS[0] },
-    { label: "Cached input", value: compact(totals.cached), detail: `${percentage(totals.cached, totals.cached + totals.uncached)} of input · ${compact(totals.cacheWrites)} writes`, values: dailySeries.cached, color: FALLBACK_PROVIDER_COLORS[1] },
-    { label: "Output", value: compact(totals.output), detail: "Includes reasoning tokens", values: dailySeries.output, color: FALLBACK_PROVIDER_COLORS[2] },
-    { label: "Cache savings", value: money(totals.cacheSavings), detail: totals.cost > 0 ? `${(totals.cacheSavings / totals.cost).toFixed(1)}× the raw token cost` : `Price sheet ${data.pricingVersion}`, cost: totals.cacheSavings, values: dailySeries.cacheSavings, color: FALLBACK_PROVIDER_COLORS[3] },
+    { key: "processed", label: t("processedTokens"), value: compact(totals.processed), detail: t("perActiveDay", { count: compact(totals.processed / Math.max(1, activeDays)) }), values: dailySeries.processed, color: FALLBACK_PROVIDER_COLORS[0] },
+    { key: "cached", label: t("cachedInput"), value: compact(totals.cached), detail: t("hitRateAndWrites", { rate: percentage(totals.cached, totals.cached + totals.uncached + totals.cacheWrites), writes: compact(totals.cacheWrites) }), values: dailySeries.cached, color: FALLBACK_PROVIDER_COLORS[1] },
+    { key: "output", label: t("output"), value: compact(totals.output), detail: t("includesReasoningTokens"), values: dailySeries.output, color: FALLBACK_PROVIDER_COLORS[2] },
+    { key: "savings", label: t("cacheSavings"), value: money(totals.cacheSavings), detail: totals.cost > 0 ? t("timesRawTokenCost", { multiplier: (totals.cacheSavings / totals.cost).toFixed(1) }) : t("priceSheetVersion", { version: data.pricingVersion }), cost: totals.cacheSavings, values: dailySeries.cacheSavings, color: FALLBACK_PROVIDER_COLORS[3] },
   ];
 
   return (
@@ -1270,11 +1446,12 @@ function UsageDashboard() {
         {hasStoppedHistory && (
           <label className="flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground">
             <input type="checkbox" checked={trackedOnly} onChange={event => setTrackedOnly(event.target.checked)} />
-            Show only tracked agents
+            {t("showOnlyTrackedAgents")}
           </label>
         )}
 
         {rows.length === 0 ? (
+          <>
           <div
             className="flex flex-1 flex-col items-center justify-center text-center"
             style={{ minHeight: 280, padding: "clamp(52px, 10vh, 80px) 24px" }}
@@ -1287,8 +1464,10 @@ function UsageDashboard() {
               />
             </div>
             <div className="mt-4 text-sm font-medium">{emptyView.title}</div>
-            <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{trackedOnly && hasStoppedHistory ? "Try including stopped agents or changing the date range." : emptyView.description}</p>
+            <p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">{trackedOnly && hasStoppedHistory ? t("tryIncludingStoppedAgents") : emptyView.description}</p>
           </div>
+          <UsageTrendsSection records={trendRecords} compactView={compactView} stackedView={stackedView} />
+          </>
         ) : (
           <>
             {stackedView && (
@@ -1296,17 +1475,17 @@ function UsageDashboard() {
                 <ToggleGroup
                   value={mobileSection}
                   onChange={setMobileSection}
-                  label="Dashboard section"
+                  label={t("dashboardSectionAria")}
                   fill={compactView}
-                  options={[{ value: "chart", label: "Usage chart" }, { value: "breakdown", label: "Breakdown" }]}
+                  options={[{ value: "chart", label: t("usageChart") }, { value: "breakdown", label: t("breakdown") }]}
                 />
                 {!compactView && mobileSection === "breakdown" && (
                   <div className="flex items-center gap-2">
                     <ToggleGroup
                       value={breakdownMode}
                       onChange={setBreakdownMode}
-                      label="Breakdown grouping"
-                      options={[{ value: "model", label: "Model" }, { value: "project", label: "Project" }, { value: "day", label: "Day" }]}
+                      label={t("breakdownGroupingAria")}
+                      options={[{ value: "model", label: t("model") }, { value: "project", label: t("project") }, { value: "day", label: t("day") }]}
                     />
                   </div>
                 )}
@@ -1323,14 +1502,14 @@ function UsageDashboard() {
                 <div className={stackedView ? "flex min-w-0 flex-col" : "absolute inset-0 flex min-w-0 flex-col"}>
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-medium text-muted-foreground">Raw token cost</span>
+                    <span className="text-xs font-medium text-muted-foreground">{t("rawTokenCost")}</span>
                     {dataWarning && (
                       <TooltipProvider>
                         <Tooltip delayDuration={150}>
                           <TooltipTrigger asChild>
                             <button
                               type="button"
-                              aria-label="Usage data warning"
+                              aria-label={t("usageDataWarningAria")}
                               className="inline-flex size-5 -my-1 items-center justify-center rounded text-amber-500/90 transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-amber-500 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                             >
                               <Icon name="Info" className="size-3.5" aria-hidden="true" />
@@ -1356,11 +1535,11 @@ function UsageDashboard() {
                   <CostValue value={totals.cost} />
                   *
                 </div>
-                <div className="mt-1 text-sm text-muted-foreground">Estimated at standard API rates</div>
+                <div className="mt-1 text-sm text-muted-foreground">{t("estimatedAtStandardApiRates")}</div>
                 {!stackedView && (
                   <div className="mt-7 min-h-0 flex-1 space-y-6 overflow-y-auto pr-3">
                     {providerTotals.map((item) => (
-                      <ProviderShareRow key={item.id} item={item} mode={chartMode} total={metricTotal} />
+                      <ProviderShareRow key={item.id} item={item} mode={chartMode} total={metricTotal} range={range} />
                     ))}
                   </div>
                 )}
@@ -1368,19 +1547,21 @@ function UsageDashboard() {
                 {stackedView && (
                   <div className="mt-5 min-w-0 border-t border-border/60 pt-4">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-                      <h2 className="mr-auto text-sm font-semibold">Daily {chartMode === "cost" ? "cost" : "tokens"}</h2>
+                      <h2 className="mr-auto text-sm font-semibold">{dailyChartHeading}</h2>
+                      <ToggleGroup value={chartGroup} onChange={setChartGroup} label={t("chartSeriesAria")} options={[{ value: "agent", label: t("agents") }, { value: "model", label: t("models") }, { value: "provider", label: t("providers") }]} />
+                      <ToggleGroup value={chartScale} onChange={setChartScale} label={t("chartScaleAria")} options={[{ value: "usage", label: t("usage") }, { value: "share", label: t("sharePercent") }]} />
                       <ToggleGroup
                         value={chartMode}
                         onChange={setChartMode}
-                        label="Chart value"
-                        options={[{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }]}
+                        label={t("chartValueAria")}
+                        options={[{ value: "cost", label: t("cost") }, { value: "tokens", label: t("tokens") }]}
                       />
                     </div>
                     <div className="mt-3">
-                      <UsageChart records={rows} providers={activeProviders} range={range} mode={chartMode} groupBy={chartGroup} compactView={compactView} />
+                      <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} formatAxisValue={chartMode === "cost" ? chartMoney : compact} colorFor={providerColor} label={dailyChartAriaLabel} compactView={compactView} />
                     </div>
                     <div className="mt-2">
-                      <ChartLegend providers={activeProviders} />
+                      <ChartLegend providers={activeProviders} mode={chartMode} range={range} />
                     </div>
                   </div>
                   )}
@@ -1390,38 +1571,39 @@ function UsageDashboard() {
               {!stackedView && (
                 <div className="flex min-w-0 flex-col">
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                    <h2 className="mr-auto text-sm font-semibold">Daily {chartMode === "cost" ? "cost" : "tokens"}</h2>
+                    <h2 className="mr-auto text-sm font-semibold">{dailyChartHeading}</h2>
                     <div className="flex flex-wrap items-center gap-2">
                       <ToggleGroup
                         value={chartGroup}
                         onChange={setChartGroup}
-                        label="Chart series"
-                        options={[{ value: "agent", label: "Agents" }, { value: "provider", label: "Providers" }]}
+                        label={t("chartSeriesAria")}
+                        options={[{ value: "agent", label: t("agents") }, { value: "model", label: t("models") }, { value: "provider", label: t("providers") }]}
                       />
+                      <ToggleGroup value={chartScale} onChange={setChartScale} label={t("chartScaleAria")} options={[{ value: "usage", label: t("usage") }, { value: "share", label: t("sharePercent") }]} />
                       <ToggleGroup
                         value={chartMode}
                         onChange={setChartMode}
-                        label="Chart value"
-                        options={[{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }]}
+                        label={t("chartValueAria")}
+                        options={[{ value: "cost", label: t("cost") }, { value: "tokens", label: t("tokens") }]}
                       />
                     </div>
                   </div>
                   <div className="mt-4">
-                    <UsageChart records={rows} providers={activeProviders} range={range} mode={chartMode} groupBy={chartGroup} />
+                    <UsageAreaChart series={chartSeries} days={days} scale={chartScale} formatValue={chartMode === "cost" ? money : compact} formatAxisValue={chartMode === "cost" ? chartMoney : compact} colorFor={providerColor} label={dailyChartAriaLabel} />
                   </div>
                   <div className="mt-2">
-                    <ChartLegend providers={activeProviders} />
+                    <ChartLegend providers={activeProviders} mode={chartMode} range={range} />
                   </div>
                 </div>
               )}
 
               {stackedView && providerTotals.length > 0 && (
                 <div>
-                  <h2 className="mb-2.5 text-sm font-medium text-muted-foreground">{chartGroup === "agent" ? "Agents" : "Model providers"}</h2>
+                  <h2 className="mb-2.5 text-sm font-medium text-muted-foreground">{chartGroup === "agent" ? t("agents") : chartGroup === "model" ? t("models") : t("modelProviders")}</h2>
                   <div className={`overflow-hidden ${CARD_CLASSES}`}>
                     {providerTotals.map((item) => (
                       <div key={item.id} className="border-t border-border/60 px-4 py-3.5 first:border-t-0">
-                        <ProviderShareRow item={item} mode={chartMode} total={metricTotal} />
+                        <ProviderShareRow item={item} mode={chartMode} total={metricTotal} range={range} />
                       </div>
                     ))}
                   </div>
@@ -1433,7 +1615,7 @@ function UsageDashboard() {
               <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:gap-4 sm:overflow-visible sm:px-0 sm:pb-0" style={{ gridTemplateColumns: `repeat(${metrics.length}, minmax(0, 1fr))` }}>
                 {metrics.map((metric) => (
                   <StatCard
-                    key={metric.label}
+                    key={metric.key}
                     label={metric.label}
                     value={"cost" in metric && typeof metric.cost === "number" ? <CostValue value={metric.cost} /> : metric.value}
                     detail={metric.detail}
@@ -1443,33 +1625,117 @@ function UsageDashboard() {
                 ))}
               </div>
             </section>
+
+            <section>
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div>
+                  <h2 className="text-sm font-semibold">{t("cacheHitRate")}</h2>
+                  <p className="mt-1 text-xs text-muted-foreground">{t("cacheHitRateFormula")}</p>
+                </div>
+                <ToggleGroup
+                  value={cacheHitRateMode}
+                  onChange={setCacheHitRateMode}
+                  label={t("cacheHitRateGroupingAria")}
+                  options={[{ value: "agent", label: t("agent") }, { value: "model", label: t("model") }]}
+                />
+              </div>
+              {compactView ? (
+                <div className={`mt-3 overflow-hidden ${CARD_CLASSES}`}>
+                  {paginatedCacheHitRates.items.map((item) => (
+                    <div key={item.key} className="border-t border-border/60 px-3.5 py-3 first:border-t-0">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                          <ProviderLogo id={item.model ? modelLogoId(item.model) : item.agentId} name={item.model ? undefined : item.agentName} size="sm" />
+                          <span className="truncate">{item.model ?? item.agentName}</span>
+                        </span>
+                        <CacheRateValue item={item} />
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        {item.model && <RowBadge><ProviderLogo id={item.agentId} name={item.agentName} size="sm" />{item.agentName}</RowBadge>}
+                        {item.model && item.modelProviderName && <RowBadge>{item.modelProviderName}</RowBadge>}
+                        <RowBadge><span className="tabular-nums text-foreground/80">{compact(item.cachedInputTokens)}</span> {t("cachedBadge")}</RowBadge>
+                        <RowBadge><span className="tabular-nums text-foreground/80">{compact(item.totalInputTokens)}</span> {t("inputBadge")}</RowBadge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className={`mt-3 overflow-x-auto ${CARD_CLASSES}`}>
+                  <table className="w-full border-collapse text-sm" style={{ minWidth: cacheHitRateMode === "model" ? 680 : 560 }}>
+                    <thead>
+                      <tr className="border-b border-border bg-muted/20 text-xs text-muted-foreground">
+                        <th className="px-4 py-2.5 text-left font-medium">{cacheHitRateMode === "model" ? t("model") : t("agent")}</th>
+                        {cacheHitRateMode === "model" && <th className="px-4 py-2.5 text-left font-medium">{t("agent")}</th>}
+                        <th className="px-4 py-2.5 text-right font-medium">{t("hitRate")}</th>
+                        <th className="px-4 py-2.5 text-right font-medium">{t("cachedInput")}</th>
+                        <th className="px-4 py-2.5 text-right font-medium">{t("inputTokens")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedCacheHitRates.items.map((item) => (
+                        <tr key={item.key} className="border-b border-border/60 transition-colors duration-150 hover:bg-muted/20 last:border-0">
+                          <td className="px-4 py-3 font-medium">
+                            <span className="inline-flex min-w-0 items-center gap-2">
+                              <ProviderLogo id={item.model ? modelLogoId(item.model) : item.agentId} name={item.model ? undefined : item.agentName} size="sm" />
+                              <span className="truncate">{item.model ?? item.agentName}</span>
+                            </span>
+                          </td>
+                          {cacheHitRateMode === "model" && (
+                            <td className="px-4 py-3">
+                              <AgentCell agentId={item.agentId} agent={item.agentName} mode="tokens" />
+                              {item.modelProviderName && <div className="mt-0.5 text-xs text-muted-foreground">{item.modelProviderName}</div>}
+                            </td>
+                          )}
+                          <td className="px-4 py-3 text-right"><CacheRateValue item={item} /></td>
+                          <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">{compact(item.cachedInputTokens)}</td>
+                          <td className="px-4 py-3 text-right tabular-nums text-muted-foreground">{compact(item.totalInputTokens)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {cacheHitRates.length > BREAKDOWN_PAGE_SIZE && (
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs tabular-nums text-muted-foreground sm:justify-end">
+                  <span>{t("paginationRange", { start: paginatedCacheHitRates.rangeStart, end: paginatedCacheHitRates.rangeEnd, total: paginatedCacheHitRates.totalItems })}</span>
+                  <button type="button" aria-label={t("previousCacheHitRatePageAria")} title={t("previousPage")} disabled={!paginatedCacheHitRates.canPrevious} onClick={() => setCacheHitRatePage(paginatedCacheHitRates.page - 1)} className="inline-flex size-7 items-center justify-center rounded-md border border-border/70 transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-foreground active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40">
+                    <Icon name="ChevronLeft" className="size-3.5" aria-hidden="true" />
+                  </button>
+                  <button type="button" aria-label={t("nextCacheHitRatePageAria")} title={t("nextPage")} disabled={!paginatedCacheHitRates.canNext} onClick={() => setCacheHitRatePage(paginatedCacheHitRates.page + 1)} className="inline-flex size-7 items-center justify-center rounded-md border border-border/70 transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-foreground active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40">
+                    <Icon name="ChevronRight" className="size-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </section>
+
+            <UsageTrendsSection records={trendRecords} compactView={compactView} stackedView={stackedView} />
             </>
             )}
 
             {(!stackedView || mobileSection === "breakdown") && (
-            <section aria-label="Usage breakdown">
+            <section aria-label={t("usageBreakdownAria")}>
               {(!stackedView || compactView) && (
                 <ToggleGroup
                   value={breakdownMode}
                   onChange={setBreakdownMode}
-                  label="Breakdown grouping"
+                  label={t("breakdownGroupingAria")}
                   fill={compactView}
-                  options={[{ value: "model", label: "Model" }, { value: "project", label: "Project" }, { value: "day", label: "Day" }]}
+                  options={[{ value: "model", label: t("model") }, { value: "project", label: t("project") }, { value: "day", label: t("day") }]}
                 />
               )}
 
               {compactView ? (
                 <div className="mt-2">
                   <div className="mb-2 flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-                    <span>Sort by</span>
-                    <div className="flex items-center gap-3" role="group" aria-label="Breakdown sorting">
+                    <span>{t("sortBy")}</span>
+                    <div className="flex items-center gap-3" role="group" aria-label={t("breakdownSortingAria")}>
                       <UsageSortButton metric="tokens" sort={breakdownSort} onSort={sortBreakdown} />
                       <UsageSortButton metric="cost" sort={breakdownSort} onSort={sortBreakdown} />
                     </div>
                   </div>
-                  <ul className="space-y-2" aria-label={`Usage by ${breakdownMode}`}>
+                  <ul className="space-y-2" aria-label={breakdownMode === "model" ? t("usageByModelAria") : breakdownMode === "project" ? t("usageByProjectAria") : t("usageByDayAria")}>
                     {paginatedBreakdown.items.map((row) => (
-                      <li key={row.key} className={`min-w-0 px-3 py-3 ${CARD_CLASSES}`}>
+                      <li key={row.key} className={`min-w-0 px-3 py-3 transition-colors ${CARD_CLASSES}`}>
                         <div className="flex min-w-0 items-start gap-2.5">
                           {breakdownMode === "model" && (
                             <span className="mt-0.5 shrink-0">
@@ -1493,6 +1759,9 @@ function UsageDashboard() {
                             )}
                           </div>
                         </div>
+                        {breakdownMode === "model" && row.cacheRate && (
+                          <div className="mt-1.5 text-[11px] leading-4 text-muted-foreground"><CacheRateValue item={row.cacheRate} /> {t("cacheHitSuffix")}</div>
+                        )}
                         <div className="mt-2.5 grid grid-cols-2 gap-3 border-t border-border/40 pt-2.5">
                           <BreakdownValue metric="tokens" row={row} totals={totals} compactView />
                           <div className="min-w-0 border-l border-border/40 pl-3 text-right">
@@ -1507,24 +1776,28 @@ function UsageDashboard() {
                 <div className={`${stackedView ? "" : "mt-3"} overflow-x-auto ${CARD_CLASSES}`}>
                   <table
                     className={`w-full border-collapse text-sm ${stackedView ? "table-fixed" : ""}`}
-                    aria-label="Usage breakdown"
-                    style={stackedView ? undefined : { minWidth: breakdownMode === "day" ? 440 : 600 }}
+                    aria-label={t("usageBreakdownAria")}
+                    style={stackedView ? undefined : { minWidth: breakdownMode === "day" ? 440 : breakdownMode === "model" ? 700 : 600 }}
                   >
                     {stackedView && (
                       <colgroup>
-                        <col style={{ width: breakdownMode === "day" ? "40%" : "35%" }} />
-                        {breakdownMode !== "day" && <col style={{ width: "25%" }} />}
-                        <col style={{ width: breakdownMode === "day" ? "30%" : "20%" }} />
-                        <col style={{ width: breakdownMode === "day" ? "30%" : "20%" }} />
+                        <col style={{ width: breakdownMode === "day" ? "40%" : breakdownMode === "model" ? "30%" : "35%" }} />
+                        {breakdownMode !== "day" && <col style={{ width: breakdownMode === "model" ? "22%" : "25%" }} />}
+                        {breakdownMode === "model" && <col style={{ width: "16%" }} />}
+                        <col style={{ width: breakdownMode === "day" ? "30%" : breakdownMode === "model" ? "16%" : "20%" }} />
+                        <col style={{ width: breakdownMode === "day" ? "30%" : breakdownMode === "model" ? "16%" : "20%" }} />
                       </colgroup>
                     )}
                     <thead>
                       <tr className="border-b border-border bg-muted/20 text-xs text-muted-foreground">
                         <th scope="col" className="px-4 py-2.5 text-left font-medium">
-                          {breakdownMode === "model" ? "Model" : breakdownMode === "project" ? "Project" : "Day"}
+                          {breakdownMode === "model" ? t("model") : breakdownMode === "project" ? t("project") : t("day")}
                         </th>
                         {breakdownMode !== "day" && (
-                          <th scope="col" className="px-4 py-2.5 text-left font-medium">Agent</th>
+                          <th scope="col" className="px-4 py-2.5 text-left font-medium">{t("agent")}</th>
+                        )}
+                        {breakdownMode === "model" && (
+                          <th scope="col" className="px-4 py-2.5 text-right font-medium">{t("cacheHitCol")}</th>
                         )}
                         {(["tokens", "cost"] as const).map((metric) => (
                           <th key={metric} scope="col" aria-sort={breakdownSort.metric === metric ? breakdownSort.direction : undefined} className="px-3 py-1 text-right font-medium">
@@ -1537,21 +1810,26 @@ function UsageDashboard() {
                       {paginatedBreakdown.items.map((row) => (
                         <tr key={row.key} className="border-b border-border/60 transition-colors duration-150 hover:bg-muted/20 last:border-0">
                           <td className="px-4 py-3 font-medium">
-                            {breakdownMode === "model" ? (
-                              <span className="flex min-w-0 items-center gap-2">
-                                <ProviderLogo id={modelLogoId(row.label)} size="sm" />
-                                <span className="truncate" title={`${row.label} · ${row.provider}`}>{row.label}</span>
-                              </span>
-                            ) : (
-                              <span className="block truncate" title={row.label}>{row.label}</span>
-                            )}
+                            <span className="flex min-w-0 items-center gap-2">
+                              {breakdownMode === "model" ? (
+                                <>
+                                  <ProviderLogo id={modelLogoId(row.label)} size="sm" />
+                                  <span className="truncate" title={`${row.label} · ${row.provider}`}>{row.label}</span>
+                                </>
+                              ) : (
+                                <span className="truncate" title={row.label}>{row.label}</span>
+                              )}
+                            </span>
                           </td>
                           {breakdownMode !== "day" && (
                             <td className="px-4 py-3">
                               <AgentCell agentId={row.agentId} agent={row.agent} others={row.otherAgents} mode={breakdownSort.metric} />
                             </td>
                           )}
-                          <td className="px-4 py-3 text-right">
+                          {breakdownMode === "model" && (
+                            <td className="px-4 py-3 text-right">{row.cacheRate && <CacheRateValue item={row.cacheRate} />}</td>
+                          )}
+                          <td className="px-4 py-3 align-top text-right">
                             <BreakdownValue metric="tokens" row={row} totals={totals} />
                           </td>
                           <td className="px-4 py-3 text-right">
@@ -1566,11 +1844,11 @@ function UsageDashboard() {
 
                {breakdown.length > BREAKDOWN_PAGE_SIZE && (
                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs tabular-nums text-muted-foreground sm:justify-end">
-                   <span>{paginatedBreakdown.rangeStart}–{paginatedBreakdown.rangeEnd} of {paginatedBreakdown.totalItems}</span>
+                   <span>{t("paginationRange", { start: paginatedBreakdown.rangeStart, end: paginatedBreakdown.rangeEnd, total: paginatedBreakdown.totalItems })}</span>
                    <button
                      type="button"
-                     aria-label="Previous breakdown page"
-                     title="Previous page"
+                     aria-label={t("previousBreakdownPageAria")}
+                     title={t("previousPage")}
                      disabled={!paginatedBreakdown.canPrevious}
                      onClick={() => setBreakdownPage(paginatedBreakdown.page - 1)}
                      className="inline-flex size-7 items-center justify-center rounded-md border border-border/70 transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-foreground active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40"
@@ -1579,8 +1857,8 @@ function UsageDashboard() {
                    </button>
                    <button
                      type="button"
-                     aria-label="Next breakdown page"
-                     title="Next page"
+                     aria-label={t("nextBreakdownPageAria")}
+                     title={t("nextPage")}
                      disabled={!paginatedBreakdown.canNext}
                      onClick={() => setBreakdownPage(paginatedBreakdown.page + 1)}
                      className="inline-flex size-7 items-center justify-center rounded-md border border-border/70 transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-foreground active:scale-[0.96] disabled:pointer-events-none disabled:opacity-40"
@@ -1595,14 +1873,14 @@ function UsageDashboard() {
          )}
 
         <footer className={`flex flex-col gap-2 pb-1 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-x-4 ${rows.length > 0 ? "border-t border-border/70 pt-4" : "pt-2"}`}>
-          {rows.length > 0 && <span className="min-w-0 flex-1 leading-5 sm:max-w-[60%]">{data.notice} Costs use models.dev pricing as of {data.pricingVersion}.</span>}
+          {rows.length > 0 && <span className="min-w-0 flex-1 leading-5 sm:max-w-[60%]">{localizeServerNotice(data.notice, locale)} {t("footerPricingVersion", { version: data.pricingVersion })}</span>}
           <a
             href="https://github.com/MayankBansal12/bb-plugin-usage/issues"
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 self-start rounded-md px-2 py-1.5 font-medium transition-[background-color,color,transform] duration-150 ease-out hover:bg-muted/50 hover:text-foreground active:scale-[0.97] sm:ml-auto sm:self-auto"
           >
-            Report issue or request feature
+            {t("reportIssueOrRequestFeature")}
             <Icon name="ExternalLink" className="size-3.5" aria-hidden="true" />
           </a>
         </footer>
@@ -1623,8 +1901,8 @@ export default definePluginApp((app) => {
   });
   app.slots.settingsSection({
     id: "agents",
-    title: "Coding agents",
-    description: "The agents Usage tracks on your machines.",
+    title: usageI18n.t("settingsSectionAgentsTitle"),
+    description: usageI18n.t("settingsSectionAgentsDescription"),
     component: AgentsSettings,
   });
 });

@@ -1,6 +1,7 @@
 import { limitAccountLabel } from "./limit-card";
 import { clampPercent, maskEmailAddresses, type UnifiedProviderLimit } from "./provider-limits";
 import { resetCreditExpiry } from "./provider-resets";
+import { localizeWindowLabel, tFor } from "./i18n";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -55,11 +56,17 @@ export function recordQuotaSamples(previous: QuotaHistory, limits: UnifiedProvid
   return next;
 }
 
-function duration(ms: number) {
+function duration(ms: number, locale = "en") {
   const minutes = Math.max(1, Math.ceil(ms / MINUTE));
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`;
-  return `${Math.ceil(minutes / 1440)}d`;
+  if (minutes < 60) return tFor(locale, "durationMinutes", { minutes });
+  if (minutes < 1440) {
+    const hours = Math.floor(minutes / 60);
+    const remainingMinutes = minutes % 60;
+    return remainingMinutes
+      ? tFor(locale, "durationHoursMinutes", { hours, minutes: remainingMinutes })
+      : tFor(locale, "durationHours", { hours });
+  }
+  return tFor(locale, "durationDays", { days: Math.ceil(minutes / 1440) });
 }
 
 function pace(limit: UnifiedProviderLimit, window: UnifiedProviderLimit["windows"][number], history: QuotaHistory, now: number) {
@@ -76,16 +83,19 @@ function pace(limit: UnifiedProviderLimit, window: UnifiedProviderLimit["windows
 // Each hint is a short verdict plus the one fact behind it. The bars already
 // show usage and reset times, so a hint appears only when it adds a decision.
 // Name the window only when the card shows more than one.
-function windowFacts(limit: UnifiedProviderLimit, window: UnifiedProviderLimit["windows"][number], now: number) {
+function windowFacts(limit: UnifiedProviderLimit, window: UnifiedProviderLimit["windows"][number], now: number, locale = "en") {
   const left = Math.round(100 - clampPercent(window.usedPercent));
-  const reset = window.resetsAt ? duration(Date.parse(window.resetsAt) - now) : null;
-  const fact = (text: string) => limit.windows.length > 1 ? `${window.label}: ${text}` : text[0]!.toUpperCase() + text.slice(1);
+  const reset = window.resetsAt ? duration(Date.parse(window.resetsAt) - now, locale) : null;
+  const localizedLabel = localizeWindowLabel(window.label, locale);
+  const fact = (text: string) => limit.windows.length > 1
+    ? tFor(locale, "windowFactPrefix", { window: localizedLabel, fact: text })
+    : text.length > 0 ? text[0]!.toUpperCase() + text.slice(1) : text;
   return { left, reset, fact };
 }
 
-export function limitHint(limit: UnifiedProviderLimit, history: QuotaHistory, now: number, stale = false): LimitHint | null {
+export function limitHint(limit: UnifiedProviderLimit, history: QuotaHistory, now: number, stale = false, locale = "en"): LimitHint | null {
   if (stale || !healthy(limit)) return null;
-  const outdated: LimitHint = { kind: "unknown", title: "May be out of date", note: "Refresh to see current usage" };
+  const outdated: LimitHint = { kind: "unknown", title: tFor(locale, "hintMayBeOutOfDate"), note: tFor(locale, "hintRefreshToSeeCurrent") };
   if (oldSnapshot(limit, now)) return outdated;
   const windows = activeWindows(limit, now);
   if (!windows.length) return null;
@@ -97,31 +107,41 @@ export function limitHint(limit: UnifiedProviderLimit, history: QuotaHistory, no
   });
   const risk = projected.filter((estimate) => estimate.beforeReset).sort((a, b) => a.runsOutAt - b.runsOutAt)[0];
   if (highest.usedPercent >= 100) {
-    const { reset, fact } = windowFacts(limit, highest, now);
-    return { kind: "low", title: "Limit reached", ...(reset ? { note: fact(`resets in ${reset}`) } : {}) };
+    const { reset, fact } = windowFacts(limit, highest, now, locale);
+    return { kind: "low", title: tFor(locale, "hintLimitReached"), ...(reset ? { note: fact(tFor(locale, "hintResetsIn", { duration: reset })) } : {}) };
   }
   if (risk) {
-    const { fact } = windowFacts(limit, risk.window, now);
-    const left = risk.runsOutAt <= now ? "nearly used up" : `~${duration(risk.runsOutAt - now)} left at this pace`;
-    return { kind: "low", title: "May run out before reset", note: fact(left) };
+    const { fact } = windowFacts(limit, risk.window, now, locale);
+    const left = risk.runsOutAt <= now
+      ? tFor(locale, "hintNearlyUsedUp")
+      : tFor(locale, "hintLeftAtThisPace", { duration: duration(risk.runsOutAt - now, locale) });
+    return { kind: "low", title: tFor(locale, "hintMayRunOutBeforeReset"), note: fact(left) };
   }
   if (highest.usedPercent >= 80) {
-    const { left, reset, fact } = windowFacts(limit, highest, now);
-    return { kind: "low", title: "Running low", note: fact(`${left}% left${reset ? `, resets in ${reset}` : ""}`) };
+    const { left, reset, fact } = windowFacts(limit, highest, now, locale);
+    return {
+      kind: "low",
+      title: tFor(locale, "hintRunningLow"),
+      note: fact(reset ? tFor(locale, "hintPercentLeftResetsIn", { left, duration: reset }) : tFor(locale, "hintPercentLeft", { left })),
+    };
   }
-  const credits = limit.resetCredits && resetCreditExpiry(limit.resetCredits, now);
+  const credits = limit.resetCredits && resetCreditExpiry(limit.resetCredits, now, locale);
   if (credits?.expiresAt && Date.parse(credits.expiresAt) - now <= 3 * DAY) return {
     kind: "reset",
-    title: credits.count === 1 ? "Reset credit expires soon" : "Reset credits expire soon",
-    note: `${credits.count} available, ${credits.count === 1 ? "expires" : "next expires"} in ${duration(Date.parse(credits.expiresAt) - now)}`,
+    title: credits.count === 1
+      ? tFor(locale, "hintResetCreditExpiresSoonSingular")
+      : tFor(locale, "hintResetCreditExpiresSoonPlural"),
+    note: credits.count === 1
+      ? tFor(locale, "hintResetCreditExpiresNoteSingular", { count: credits.count, duration: duration(Date.parse(credits.expiresAt) - now, locale) })
+      : tFor(locale, "hintResetCreditExpiresNotePlural", { count: credits.count, duration: duration(Date.parse(credits.expiresAt) - now, locale) }),
   };
   const unused = firstUnusedWindow(limit, now);
   if (unused) {
-    const { left, reset, fact } = windowFacts(limit, unused, now);
-    return { kind: "unused", title: "Good to use now", note: fact(`${left}% left, resets in ${reset}`) };
+    const { left, reset, fact } = windowFacts(limit, unused, now, locale);
+    return { kind: "unused", title: tFor(locale, "goodToUseNow"), note: fact(tFor(locale, "hintPercentLeftResetsIn", { left, duration: reset ?? "" })) };
   }
   if (projected.length === windows.length && projected.every((estimate) => !estimate.beforeReset)) {
-    return { kind: "steady", title: "On pace to last until reset" };
+    return { kind: "steady", title: tFor(locale, "hintOnPaceToLast") };
   }
   return null;
 }
@@ -133,11 +153,11 @@ export function firstUnusedWindow(limit: UnifiedProviderLimit, now: number) {
     .sort((a, b) => Date.parse(a.resetsAt!) - Date.parse(b.resetsAt!))[0] ?? null;
 }
 
-export function unusedWindowSummary(limit: UnifiedProviderLimit, now: number) {
+export function unusedWindowSummary(limit: UnifiedProviderLimit, now: number, locale = "en") {
   const window = firstUnusedWindow(limit, now);
   if (!window) return null;
-  const { left, reset, fact } = windowFacts(limit, window, now);
-  return fact(`${left}% left, resets in ${reset}`);
+  const { left, reset, fact } = windowFacts(limit, window, now, locale);
+  return fact(tFor(locale, "hintPercentLeftResetsIn", { left, duration: reset ?? "" }));
 }
 
 export function limitNeedsAttention(limit: UnifiedProviderLimit, now: number, stale = false) {

@@ -1,3 +1,4 @@
+import { tFor } from "./i18n";
 import type { UnifiedProviderLimit } from "./provider-limits";
 
 export type ProviderResetCredits = {
@@ -17,7 +18,7 @@ function remainingCredits(summary: ProviderResetCredits, now: number) {
   return Math.max(0, summary.availableCount - expired);
 }
 
-export function resetCreditExpiry(summary: ProviderResetCredits, now = Date.now()) {
+export function resetCreditExpiry(summary: ProviderResetCredits, now = Date.now(), locale = "en") {
   const count = remainingCredits(summary, now);
   if (!count) return null;
   const credits = summary.credits?.filter((credit) => !credit.expiresAt || Date.parse(credit.expiresAt) > now);
@@ -25,15 +26,30 @@ export function resetCreditExpiry(summary: ProviderResetCredits, now = Date.now(
     .sort((a, b) => Date.parse(a) - Date.parse(b));
   const expiresAt = expiries?.[0] ?? null;
   const incomplete = !credits || credits.length < count || credits.some((credit) => credit.expiresAt === undefined);
-  if (!expiresAt) return { count, label: incomplete ? "Expiry unavailable" : "No expiry", expiresAt: null };
+  if (!expiresAt) {
+    return {
+      count,
+      label: incomplete ? tFor(locale, "expiryUnavailable") : tFor(locale, "noExpiry"),
+      expiresAt: null,
+    };
+  }
   const minutes = Math.max(1, Math.ceil((Date.parse(expiresAt) - now) / 60_000));
-  const duration = minutes < 60 ? `${minutes}m`
-    : minutes < 1440 ? `${Math.floor(minutes / 60)}h${minutes % 60 ? ` ${minutes % 60}m` : ""}`
-      : `${Math.ceil(minutes / 1440)}d`;
-  return { count, label: `${incomplete ? "Known reset expires" : count > 1 ? "Next expires" : "Expires"} in ${duration}`, expiresAt };
+  const duration = minutes < 60
+    ? tFor(locale, "durationMinutes", { minutes })
+    : minutes < 1440
+      ? minutes % 60
+        ? tFor(locale, "durationHoursMinutes", { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+        : tFor(locale, "durationHours", { hours: Math.floor(minutes / 60) })
+      : tFor(locale, "durationDays", { days: Math.ceil(minutes / 1440) });
+  const label = incomplete
+    ? tFor(locale, "knownResetExpiresIn", { duration })
+    : count > 1
+      ? tFor(locale, "nextExpiresIn", { duration })
+      : tFor(locale, "expiresIn", { duration });
+  return { count, label, expiresAt };
 }
 
-export function providerResetAction(limit: UnifiedProviderLimit, now = Date.now()) {
+export function providerResetAction(limit: UnifiedProviderLimit, now = Date.now(), locale = "en") {
   const href = USAGE_URLS[limit.providerId];
   if (!href || limit.status !== "ok" || limit.error || limit.poolAccount?.status === "disabled") return null;
   // A known empty balance has no reset to redeem. Unknown availability still
@@ -47,5 +63,5 @@ export function providerResetAction(limit: UnifiedProviderLimit, now = Date.now(
       && (resetMs === null || (Number.isFinite(resetMs) && resetMs > now));
   });
   if (!low) return null;
-  return { href, label: limit.resetCredits ? "Reset usage" : "Reset options" };
+  return { href, label: limit.resetCredits ? tFor(locale, "resetUsage") : tFor(locale, "resetOptions") };
 }

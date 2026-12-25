@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Icon } from "@/components/ui/icon";
 import { ToggleGroupPreview } from "@/components/ui/toggle-group";
+import { usageI18n, type UsageMessageKey } from "@/lib/i18n";
 
 // The theme exposes its colors as complete color-mix() values rather than HSL
 // channel triplets, so every translucent tone here goes through color-mix too.
@@ -55,47 +56,11 @@ const CARD_CLASSES = "rounded-xl border border-border/70 bg-muted/[0.08]";
 
 function ChartSkeleton({ compactView }: { compactView: boolean }) {
   return (
-    <div className="relative w-full overflow-hidden" style={{ height: compactView ? 250 : 322 }}>
-      {/* real gridlines with real-looking axis positions; values stay blank */}
-      {[0, 25, 50, 75, 100].map((step) => (
-        <div
-          key={step}
-          aria-hidden="true"
-          className="absolute inset-x-0 h-px bg-border/70"
-          style={{ top: `${step}%` }}
-        />
-      ))}
-      <svg
-        viewBox="0 0 400 160"
-        preserveAspectRatio="none"
-        className="absolute inset-x-0 bottom-0 h-[72%] w-full"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id="skeleton-area" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="var(--muted-foreground)" stopOpacity="0.16" />
-            <stop offset="100%" stopColor="var(--muted-foreground)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M0 110 C28 98, 54 112, 82 90 C108 70, 132 42, 168 38 C202 34, 228 48, 260 62 C292 76, 318 92, 350 104 L350 160 L0 160 Z"
-          fill="url(#skeleton-area)"
-        />
-        <path
-          d="M0 110 C28 98, 54 112, 82 90 C108 70, 132 42, 168 38 C202 34, 228 48, 260 62 C292 76, 318 92, 350 104"
-          fill="none"
-          stroke="var(--muted-foreground)" strokeOpacity="0.35"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M0 138 C60 136, 140 132, 210 134 C280 136, 330 138, 400 139"
-          fill="none"
-          stroke="var(--muted-foreground)" strokeOpacity="0.22"
-          strokeWidth="1.4"
-          strokeLinecap="round"
-        />
+    <div className="relative w-full overflow-hidden" style={{ height: compactView ? 260 : 322 }} aria-hidden="true">
+      {[0, 25, 50, 75, 100].map(step => <div key={step} className="absolute inset-x-0 h-px bg-border/70" style={{ top: `${step}%` }} />)}
+      <svg viewBox="0 0 400 160" preserveAspectRatio="none" className="absolute inset-x-0 bottom-0 h-3/4 w-full animate-pulse">
+        <path d="M0 70 L80 60 L160 90 L240 55 L320 70 L400 45 V160 H0 Z" fill="var(--muted-foreground)" fillOpacity="0.16" />
+        <path d="M0 35 L80 20 L160 40 L240 20 L320 35 L400 15 L400 45 L320 70 L240 55 L160 90 L80 60 L0 70 Z" fill="var(--muted-foreground)" fillOpacity="0.10" />
       </svg>
     </div>
   );
@@ -115,7 +80,7 @@ function SparklineSkeleton({ seed }: { seed: number }) {
   );
 }
 
-const METRIC_LABELS = ["Processed tokens", "Cached input", "Output", "Cache savings"];
+const METRIC_LABEL_KEYS: readonly UsageMessageKey[] = ["processedTokens", "cachedInput", "output", "cacheSavings"];
 
 function ProviderRowsSkeleton({ separated = false }: { separated?: boolean }) {
   return (
@@ -155,6 +120,7 @@ export function ShimmerStyles() {
 // then window rows with progress bars. Column count follows the same
 // content-width breakpoints so the skeleton aligns with the loaded cards.
 export function ProviderLimitsSkeleton({ columns }: { columns: number }) {
+  const t = usageI18n.useT();
   const cards = Array.from({ length: Math.max(1, Math.min(3, columns)) }, (_, index) => index);
   const nameWidths = [104, 88, 96];
   const planWidths = [40, 32, 36];
@@ -163,12 +129,12 @@ export function ProviderLimitsSkeleton({ columns }: { columns: number }) {
   return (
     <div
       role="status"
-      aria-label="Loading provider limits"
+      aria-label={t("loadingProviderLimitsAria")}
       className="mt-3 grid items-start gap-3"
       style={{ gridTemplateColumns: `repeat(${cards.length}, minmax(0, 480px))` }}
     >
       <ShimmerStyles />
-      <span className="sr-only">Loading provider limits…</span>
+      <span className="sr-only">{t("loadingProviderLimitsSr")}</span>
       {cards.map((card) => (
         <div
           key={card}
@@ -212,6 +178,7 @@ export function ProviderLimitsSkeleton({ columns }: { columns: number }) {
 }
 
 export function UsageDashboardSkeleton() {
+  const t = usageI18n.useT();
   const mainRef = useRef<HTMLElement>(null);
   const [contentWidth, setContentWidth] = useState(0);
 
@@ -230,9 +197,9 @@ export function UsageDashboardSkeleton() {
   const stackedView = contentWidth < 900;
 
   return (
-    <div role="status" aria-label="Loading usage from all machines" className="h-full overflow-y-auto bg-background">
+    <div role="status" aria-label={t("loadingUsageAllMachinesAria")} className="h-full overflow-y-auto bg-background">
       <style>{SHIMMER_STYLE}</style>
-      <span className="sr-only">Loading usage…</span>
+      <span className="sr-only">{t("loadingUsageSr")}</span>
       <main
         ref={mainRef}
         className="mx-auto flex min-h-full w-full max-w-[1440px] flex-col gap-4 px-4 py-3 sm:gap-5 sm:px-5 sm:py-5 md:px-6 lg:gap-8"
@@ -244,10 +211,10 @@ export function UsageDashboardSkeleton() {
           <div className={stackedView ? `flex min-w-0 flex-col p-4 sm:p-5 ${CARD_CLASSES}` : "relative flex min-w-0 flex-col"}>
             <div className={stackedView ? "flex min-w-0 flex-col" : "absolute inset-0 flex min-w-0 flex-col"}>
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                <Label className="text-xs font-medium text-muted-foreground">Raw token cost</Label>
+                <Label className="text-xs font-medium text-muted-foreground">{t("rawTokenCost")}</Label>
               </div>
               <Shimmer className="mt-2 w-[190px] rounded-lg" style={{ height: compactView ? 40 : 46 }} />
-              <Label className="mt-1 text-sm text-muted-foreground">If billed at standard API rates</Label>
+              <Label className="mt-1 text-sm text-muted-foreground">{t("ifBilledAtStandardApiRates")}</Label>
 
               {!stackedView && (
                 <div className="mt-7 min-h-0 flex-1 overflow-y-auto pr-3">
@@ -258,10 +225,10 @@ export function UsageDashboardSkeleton() {
               {stackedView && (
                 <div className="mt-5 min-w-0 border-t border-border/60 pt-4">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-                    <Label className="mr-auto text-sm font-semibold">Daily cost</Label>
+                    <Label className="mr-auto text-sm font-semibold">{t("dailyCost")}</Label>
                     <ToggleGroupPreview
                       value="cost"
-                      options={[{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }]}
+                      options={[{ value: "cost", label: t("cost") }, { value: "tokens", label: t("tokens") }]}
                     />
                   </div>
                   <div className="mt-3">
@@ -283,15 +250,15 @@ export function UsageDashboardSkeleton() {
           {!stackedView && (
             <div className="flex min-w-0 flex-col">
               <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-                <Label className="mr-auto text-sm font-semibold">Daily cost</Label>
+                <Label className="mr-auto text-sm font-semibold">{t("dailyCost")}</Label>
                 <div className="flex flex-wrap items-center gap-2">
                   <ToggleGroupPreview
                     value="agent"
-                    options={[{ value: "agent", label: "Agents" }, { value: "provider", label: "Providers" }]}
+                    options={[{ value: "agent", label: t("agents") }, { value: "provider", label: t("providers") }]}
                   />
                   <ToggleGroupPreview
                     value="cost"
-                    options={[{ value: "cost", label: "Cost" }, { value: "tokens", label: "Tokens" }]}
+                    options={[{ value: "cost", label: t("cost") }, { value: "tokens", label: t("tokens") }]}
                   />
                 </div>
               </div>
@@ -311,7 +278,7 @@ export function UsageDashboardSkeleton() {
 
           {stackedView && (
             <div>
-              <Label className="mb-2.5 text-sm font-medium text-muted-foreground">Agents</Label>
+              <Label className="mb-2.5 text-sm font-medium text-muted-foreground">{t("agents")}</Label>
               <ProviderRowsSkeleton separated />
             </div>
           )}
@@ -320,13 +287,13 @@ export function UsageDashboardSkeleton() {
         {/* metric cards: real labels, shimmering values */}
         <section>
           <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-4 sm:snap-none sm:gap-4 sm:overflow-visible sm:px-0 sm:pb-0">
-            {METRIC_LABELS.map((label, index) => (
+            {METRIC_LABEL_KEYS.map((labelKey, index) => (
               <div
-                key={label}
+                key={labelKey}
                 className={`flex min-w-[172px] flex-1 shrink-0 snap-start flex-col justify-between gap-3 p-4 sm:min-w-0 sm:p-5 ${CARD_CLASSES}`}
               >
                 <div className="min-w-0">
-                  <Label className="text-xs font-medium text-muted-foreground">{label}</Label>
+                  <Label className="text-xs font-medium text-muted-foreground">{t(labelKey)}</Label>
                   <Shimmer className="mt-1.5 h-8 w-[88px] rounded" style={{ animationDelay: `${-index * 0.2}s` }} />
                   <Shimmer className="mt-1 h-3 w-[124px] rounded" style={{ animationDelay: `${-index * 0.2}s` }} />
                 </div>
@@ -337,14 +304,14 @@ export function UsageDashboardSkeleton() {
         </section>
 
         {/* Match the fixed metric columns and default token sort. */}
-        <section aria-label="Usage breakdown">
+        <section aria-label={t("usageBreakdownAria")}>
           <ToggleGroupPreview
             value="model"
             fill={compactView}
             options={[
-              { value: "model", label: "Model" },
-              { value: "project", label: "Project" },
-              { value: "day", label: "Day" },
+              { value: "model", label: t("model") },
+              { value: "project", label: t("project") },
+              { value: "day", label: t("day") },
             ]}
           />
 
@@ -352,10 +319,10 @@ export function UsageDashboardSkeleton() {
             {compactView ? (
               <div>
                 <div className="mb-2 flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>Sort by</span>
+                  <span>{t("sortBy")}</span>
                   <div className="flex items-center gap-3" aria-hidden="true">
-                    <span className="inline-flex min-h-8 items-center gap-1.5 px-1 font-medium text-foreground [@media(pointer:coarse)]:min-h-11">Tokens <Icon name="ArrowDown" className="size-3.5" /></span>
-                    <span className="inline-flex min-h-8 items-center gap-1.5 px-1 font-medium [@media(pointer:coarse)]:min-h-11">Cost <Icon name="ArrowUpDown" className="size-3.5" /></span>
+                    <span className="inline-flex min-h-8 items-center gap-1.5 px-1 font-medium text-foreground [@media(pointer:coarse)]:min-h-11">{t("tokens")} <Icon name="ArrowDown" className="size-3.5" /></span>
+                    <span className="inline-flex min-h-8 items-center gap-1.5 px-1 font-medium [@media(pointer:coarse)]:min-h-11">{t("cost")} <Icon name="ArrowUpDown" className="size-3.5" /></span>
                   </div>
                 </div>
                 <div className="space-y-2">
@@ -376,7 +343,7 @@ export function UsageDashboardSkeleton() {
                         {[0, 1].map((metric) => (
                           <div key={metric} className={metric === 1 ? "min-w-0 border-l border-border/40 pl-3 text-right" : "min-w-0"}>
                             <div className="mb-1 text-[11px] text-muted-foreground">
-                              {metric === 0 ? "Tokens" : "Cost"}
+                              {metric === 0 ? t("tokens") : t("cost")}
                             </div>
                             <div className={`flex h-5 items-center ${metric === 1 ? "justify-end" : ""}`}>
                               <Shimmer className="h-4 w-16 rounded" />
@@ -403,13 +370,13 @@ export function UsageDashboardSkeleton() {
                 )}
                 <thead>
                   <tr className="border-b border-border bg-muted/20 text-xs text-muted-foreground">
-                    <th className="px-4 py-2.5 text-left font-medium">Model</th>
-                    <th className="px-4 py-2.5 text-left font-medium">Agent</th>
+                    <th className="px-4 py-2.5 text-left font-medium">{t("model")}</th>
+                    <th className="px-4 py-2.5 text-left font-medium">{t("agent")}</th>
                     <th className="px-3 py-1 text-right font-medium text-foreground">
-                      <span className="inline-flex min-h-8 items-center gap-1.5 px-1 [@media(pointer:coarse)]:min-h-11">Tokens <Icon name="ArrowDown" className="size-3.5" aria-hidden="true" /></span>
+                      <span className="inline-flex min-h-8 items-center gap-1.5 px-1 [@media(pointer:coarse)]:min-h-11">{t("tokens")} <Icon name="ArrowDown" className="size-3.5" aria-hidden="true" /></span>
                     </th>
                     <th className="px-3 py-1 text-right font-medium">
-                      <span className="inline-flex min-h-8 items-center gap-1.5 px-1 [@media(pointer:coarse)]:min-h-11">Cost <Icon name="ArrowUpDown" className="size-3.5" aria-hidden="true" /></span>
+                      <span className="inline-flex min-h-8 items-center gap-1.5 px-1 [@media(pointer:coarse)]:min-h-11">{t("cost")} <Icon name="ArrowUpDown" className="size-3.5" aria-hidden="true" /></span>
                     </th>
                   </tr>
                 </thead>

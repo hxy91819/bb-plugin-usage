@@ -1,3 +1,4 @@
+import { tFor } from "./i18n";
 import type { ProviderResetCredits } from "./provider-resets";
 
 export type ProviderLimitWindow = {
@@ -180,25 +181,30 @@ export function clampPercent(value: number) {
   return Math.min(100, Math.max(0, value));
 }
 
-export function formatLimitReset(resetsAt: string | null, nowMs = Date.now()) {
+export function formatLimitReset(resetsAt: string | null, nowMs = Date.now(), locale = "en") {
   if (!resetsAt) return null;
   const resetMs = Date.parse(resetsAt);
   if (!Number.isFinite(resetMs)) return null;
 
   const remainingMinutes = Math.ceil((resetMs - nowMs) / 60_000);
-  if (remainingMinutes <= 0) return "Reset due";
-  if (remainingMinutes < 60) return `Resets in ${remainingMinutes}m`;
+  if (remainingMinutes <= 0) return tFor(locale, "resetDue");
+  if (remainingMinutes < 60) return tFor(locale, "resetsInMinutes", { minutes: remainingMinutes });
   if (remainingMinutes < 24 * 60) {
     const hours = Math.floor(remainingMinutes / 60);
     const minutes = remainingMinutes % 60;
-    return `Resets in ${hours}h${minutes ? ` ${minutes}m` : ""}`;
+    return minutes
+      ? tFor(locale, "resetsInHoursMinutes", { hours, minutes })
+      : tFor(locale, "resetsInHours", { hours });
   }
-  return `Resets in ${Math.ceil(remainingMinutes / (24 * 60))}d`;
+  return tFor(locale, "resetsInDays", { days: Math.ceil(remainingMinutes / (24 * 60)) });
 }
 
-export function formatLimitValue(window: ProviderLimitWindow) {
+export function formatLimitValue(window: ProviderLimitWindow, locale = "en") {
   if (window.cost) {
-    return `$${(window.cost.usedUsdCents / 100).toFixed(2)} of $${(window.cost.limitUsdCents / 100).toFixed(2)}`;
+    return tFor(locale, "limitCostOf", {
+      used: (window.cost.usedUsdCents / 100).toFixed(2),
+      limit: (window.cost.limitUsdCents / 100).toFixed(2),
+    });
   }
-  return `${Math.round(clampPercent(window.usedPercent))}% used`;
+  return tFor(locale, "limitPercentUsed", { percent: Math.round(clampPercent(window.usedPercent)) });
 }

@@ -1,0 +1,37 @@
+{
+  "manifest": {
+    "name": "用量",
+    "description": "跨已連線電腦統計程式設計代理程式的 Token 用量與預估 API 費用。"
+  },
+  "navPanels": {
+    "usage": {
+      "title": "用量"
+    }
+  },
+  "settings": {
+    "codexHomes": {
+      "label": "額外 Codex 目錄",
+      "description": "選填，以分號分隔的 Codex 主目錄路徑，會掃描其中的 sessions 與 archived_sessions。預設一律掃描 ~/.codex 與 ~/.codex-profiles/*。"
+    },
+    "piSessionRoots": {
+      "label": "額外 Pi 工作階段目錄",
+      "description": "選填，以分號分隔的絕對路徑。預設一律掃描 ~/.pi/agent/sessions。"
+    },
+    "primeSessionRoots": {
+      "label": "額外 Prime Agent 工作階段目錄",
+      "description": "選填，以分號分隔的工作階段目錄絕對路徑。預設一律掃描 ~/.prime/agent/sessions 及其遞迴代理程式產物。"
+    },
+    "extraUsageRoots": {
+      "label": "額外用量記錄目錄",
+      "description": "以代理程式 ID 為鍵、絕對路徑或 ~/ 記錄路徑陣列為值的 JSON 物件，例如 {\"codebuddy\":[\"~/custom-buddy/projects\"],\"cursor\":[\"~/custom-cursor/usage.jsonl\"]}。預設路徑一律掃描，各路徑於對應已連線電腦上解析。"
+    },
+    "codexProfileHomes": {
+      "label": "額外 Codex 設定檔帳號目錄",
+      "description": "以分號分隔帳號，例如 Work=~/work-codex; Personal=~/personal-codex。純路徑將使用其目錄名稱作為標籤。額外 Codex 目錄仍歸入 Codex 分組。"
+    },
+    "discoverCodexSiblings": {
+      "label": "自動偵測同層 Codex 設定檔目錄",
+      "description": "將 ~/.codex-* 目錄作為獨立帳號掃描。若這些目錄存放備份請保持關閉。已命名的設定檔與 ~/.codex-profiles/* 會獨立掃描。"
+    }
+  }
+}
