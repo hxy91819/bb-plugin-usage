@@ -272,4 +272,10 @@ describe("routed model boundaries", () => {
     setPricingCatalog({ deepseek: catalogProvider({ "deepseek-v4.1-flash": { input: 9, output: 10 } }) }, "live");
     expect(priceFor("ollama-cloud", "deepseek-v4.1-flash:0731-cloud")?.input).toBe(9);
   });
+
+  it("normalizes explicit OpenAI codex/gpt-* routed models and resolves builtin Google/Anthropic effort suffixes", () => {
+    expect(resolvePricing("openai", "codex/gpt-5.6-sol")).toMatchObject({ modelProviderId: "openai", status: "models-dev-exact" });
+    expect(resolvePricing("google", "gemini-3.8-flash-high")).toMatchObject({ modelProviderId: "google", status: "models-dev-alias", price: { input: 0.5, cached: 0.05, output: 3 } });
+    expect(resolvePricing("anthropic", "claude-opus-5-5-medium")).toMatchObject({ modelProviderId: "anthropic", status: "models-dev-alias", price: { input: 5, cached: 0.5, output: 25 } });
+  });
 });

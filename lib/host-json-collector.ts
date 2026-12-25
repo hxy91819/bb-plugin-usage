@@ -4,13 +4,14 @@ import { z } from "zod";
 import type { AgentId, HostUsageAggregate } from "../collectors";
 import { hostJsonCollectorSource } from "./host-scripts.generated";
 
-// Agents collected by walking JSONL session logs. "devin" and "kilocode" are
-// excluded: their usage lives in SQLite databases handled by their own
-// collectors, and "opencode" is queried through the opencode CLI.
-export type HostJsonAgentId = Exclude<AgentId, "opencode" | "devin" | "kilocode" | `custom-${string}`>;
+// Agents collected by walking JSONL session logs. "amp", "devin" and "kilocode"
+// are excluded: Amp reads thread exports via its CLI, Devin/Kilo Code live in
+// SQLite databases handled by their own collectors, and "opencode" is queried
+// through the opencode CLI.
+export type HostJsonAgentId = Exclude<AgentId, "amp" | "opencode" | "devin" | "kilocode" | `custom-${string}`>;
 
 // Agents whose host scan emits the shared aggregate-row wire format.
-export type HostScanAgentId = Exclude<AgentId, "opencode" | `custom-${string}`>;
+export type HostScanAgentId = Exclude<AgentId, "amp" | "opencode" | `custom-${string}`>;
 
 export type HostJsonScanInput = {
   agentId: HostJsonAgentId;
@@ -47,6 +48,7 @@ type CollectorDependencies = {
   crypto: typeof import("node:crypto");
   readline: typeof import("node:readline");
   zlib: typeof import("node:zlib");
+  loadSqlite?: () => typeof import("node:sqlite");
 };
 
 const SCAN_BEGIN = "__BB_USAGE_SCAN_BEGIN__";
@@ -65,7 +67,7 @@ const aggregateSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
 });
 const scanResultSchema = z.object({
-  agentId: z.enum(["codex", "claude", "copilot", "dsh", "devin", "fx", "grok", "kilocode", "pi", "prime", "antigravity", "thaura"]),
+  agentId: z.enum(["codex", "claude", "codebuddy", "cursor", "copilot", "dsh", "devin", "fx", "grok", "kilocode", "pi", "prime", "antigravity", "thaura"]),
   fileCount: z.number().int().nonnegative(),
   changedFileCount: z.number().int().nonnegative(),
   reusedFileCount: z.number().int().nonnegative(),
@@ -79,7 +81,7 @@ const scanResultSchema = z.object({
 // This function is compiled by generate:collectors and executed on the host. Keep
 // every runtime dependency inside the function or pass it through `dependencies`.
 async function hostJsonCollector(encodedInput: string, dependencies: CollectorDependencies) {
-  const { buffer, fs, path, crypto, readline, zlib } = dependencies;
+  const { buffer, fs, path, crypto, readline, zlib, loadSqlite } = dependencies;
   // v2: retained hashed Claude response identities so repeated transcript rows
   // and copied/forked transcripts can be deduplicated before aggregation.
   // v3: added the per-session project label to every aggregate row.
@@ -104,9 +106,13 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   // that home's retained buckets instead of every row sharing the label.
   // Other agents retain their existing versions; adding Copilot must not
   // force users without Copilot to reparse unrelated session logs.
-  const cacheVersion = input.agentId === "codex" ? 9 : input.agentId === "copilot" ? 7
+  // v10 (cursor): keep cursor-sdk v2 records authoritative over earlier v1 rows.
+  // v10 (antigravity): read token usage and model enum from conversations/<id>.db
+  // steps.metadata when transcript.jsonl PLANNER_RESPONSE omits token fields.
+  const cacheVersion = input.agentId === "cursor" || input.agentId === "antigravity" ? 10 : input.agentId === "codex" ? 9
+    : input.agentId === "copilot" ? 7
     : input.agentId === "dsh" ? 6 : 5;
-  const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "copilot", "dsh", "fx", "grok", "pi", "prime", "antigravity", "thaura"]);
+  const allowedAgents = new Set<HostJsonAgentId>(["codex", "claude", "codebuddy", "cursor", "copilot", "dsh", "fx", "grok", "pi", "prime", "antigravity", "thaura"]);
   if (!allowedAgents.has(input.agentId)) throw new Error("Unsupported usage agent.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.sinceDay)) throw new Error("Invalid usage history boundary.");
   // Extra per-account homes (e.g. Codex profiles). Only the codex parser knows
@@ -124,7 +130,7 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
     })
     : [];
 
-  type CachedUsageRow = HostUsageAggregate & { eventKey?: string; eventIdentity?: string };
+  type CachedUsageRow = HostUsageAggregate & { eventKey?: string; eventIdentity?: string; cursorVersion?: number };
   type CacheEntry = { signature: string; rows: CachedUsageRow[] };
   type Cache = { version: number; agentId: HostJsonAgentId; files: Record<string, CacheEntry> };
   const failures: string[] = [];
@@ -198,7 +204,8 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
       && finite(row.outputTokens) !== null
       && (row.eventKey === undefined || typeof row.eventKey === "string")
       && (row.eventIdentity === undefined || typeof row.eventIdentity === "string")
-      && (row.homeTag === undefined || typeof row.homeTag === "string"));
+      && (row.homeTag === undefined || typeof row.homeTag === "string")
+      && (row.cursorVersion === undefined || row.cursorVersion === 1 || row.cursorVersion === 2));
   }
 
   function validCacheEntry(value: unknown): value is CacheEntry {
@@ -247,6 +254,10 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
       target.set(raw.eventKey, { ...raw });
       return;
     }
+    if (input.agentId === "cursor" && (raw.cursorVersion ?? 1) !== (prior.cursorVersion ?? 1)) {
+      if ((raw.cursorVersion ?? 1) > (prior.cursorVersion ?? 1)) target.set(raw.eventKey, { ...raw });
+      return;
+    }
     // Claude currently repeats the same final counters on every content-block
     // row. Maxima also handle a partially-written/incremental row safely
     // without multiplying one API response's usage. Codex rows hold session
@@ -261,12 +272,10 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   function matches(filePath: string) {
     const name = path.basename(filePath);
     if (input.agentId === "codex") return name.startsWith("rollout-") && name.endsWith(".jsonl");
-    // Only the canonical current generation: dsh keeps earlier immutable
-    // generations (session.jsonl.zstd, session.vN...) beside the live v3 log
-    // after a migration, and they replay the same history.
-    if (input.agentId === "dsh") return name === "session.v3.jsonl.zstd";
+    if (input.agentId === "dsh") return name === "session.v3.jsonl.zstd" || name === "session.v4.jsonl.zstd";
     if (input.agentId === "copilot") return name === "events.jsonl";
-    if (input.agentId === "fx" || input.agentId === "antigravity" || input.agentId === "thaura") return name === "usage.jsonl";
+    if (input.agentId === "antigravity") return name === "transcript.jsonl" || name === "usage.jsonl";
+    if (input.agentId === "fx" || input.agentId === "thaura") return name === "usage.jsonl";
     if (input.agentId === "grok") return name === "unified.jsonl";
     return name.endsWith(".jsonl");
   }
@@ -375,6 +384,177 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
     return usage;
   }
 
+  const agyMetadataCache = new Map<string, Record<string, string>>();
+  const agyModelEnumMap: Record<number, string> = {
+    1318: "gemini-3.8-flash",
+    1319: "gemini-3.8-flash",
+    1320: "gemini-3.8-flash",
+    1401: "claude-opus-5-5",
+    1437: "gemini-4-carbon",
+    1526: "gemini-4-hydrogen",
+    1532: "gemini-4-neon",
+    1533: "gemini-4-neon",
+    1535: "gemini-4-neon",
+  };
+  type AgyStepDbUsage = {
+    modelEnum?: number;
+    inputTokens: number;
+    cacheReadTokens: number;
+    outputTokens: number;
+  };
+  function agyConversationDbPath(transcriptPath: string): string | null {
+    if (path.basename(transcriptPath) !== "transcript.jsonl") return null;
+    const convId = path.basename(path.resolve(transcriptPath, "../../.."));
+    if (!convId) return null;
+    const cliDir = path.resolve(transcriptPath, "../../../../..");
+    return path.join(cliDir, "conversations", `${convId}.db`);
+  }
+  function decodeProtoVarint(buf: Uint8Array, start: number): [number, number] | null {
+    let val = 0;
+    let factor = 1;
+    let pos = start;
+    while (pos < buf.length && pos < start + 10) {
+      const byte = buf[pos++]!;
+      val += (byte & 0x7f) * factor;
+      if ((byte & 0x80) === 0) return [val, pos];
+      factor *= 128;
+    }
+    return null;
+  }
+  function parseAgyStepMetadataUsage(buf: Uint8Array): AgyStepDbUsage | null {
+    let pos = 0;
+    while (pos < buf.length) {
+      const tagRes = decodeProtoVarint(buf, pos);
+      if (!tagRes) return null;
+      const [tag, nextPos] = tagRes;
+      pos = nextPos;
+      const field = Math.floor(tag / 8);
+      const wire = tag & 7;
+      if (wire === 0) {
+        const v = decodeProtoVarint(buf, pos);
+        if (!v) return null;
+        pos = v[1];
+      } else if (wire === 2) {
+        const lenRes = decodeProtoVarint(buf, pos);
+        if (!lenRes) return null;
+        const [len, dataStart] = lenRes;
+        const dataEnd = dataStart + len;
+        if (dataEnd > buf.length) return null;
+        if (field === 9) {
+          let subPos = dataStart;
+          let modelEnum: number | undefined;
+          let inputTokens = 0;
+          let cacheReadTokens = 0;
+          let outputTokens = 0;
+          while (subPos < dataEnd) {
+            const subTag = decodeProtoVarint(buf, subPos);
+            if (!subTag) break;
+            const [sTag, sNext] = subTag;
+            subPos = sNext;
+            const sField = Math.floor(sTag / 8);
+            const sWire = sTag & 7;
+            if (sWire === 0) {
+              const sVal = decodeProtoVarint(buf, subPos);
+              if (!sVal) break;
+              subPos = sVal[1];
+              if (sField === 1) modelEnum = sVal[0];
+              else if (sField === 2) inputTokens = sVal[0];
+              else if (sField === 3) outputTokens = sVal[0];
+              else if (sField === 5) cacheReadTokens = sVal[0];
+            } else if (sWire === 2) {
+              const sLen = decodeProtoVarint(buf, subPos);
+              if (!sLen) break;
+              subPos = sLen[1] + sLen[0];
+            } else if (sWire === 1) {
+              subPos += 8;
+            } else if (sWire === 5) {
+              subPos += 4;
+            } else {
+              break;
+            }
+          }
+          return { modelEnum, inputTokens, cacheReadTokens, outputTokens };
+        }
+        pos = dataEnd;
+      } else if (wire === 1) {
+        pos += 8;
+      } else if (wire === 5) {
+        pos += 4;
+      } else {
+        return null;
+      }
+    }
+    return null;
+  }
+  function readAgyConversationUsage(transcriptPath: string): Map<number, AgyStepDbUsage> | null {
+    if (!loadSqlite) return null;
+    const dbPath = agyConversationDbPath(transcriptPath);
+    if (!dbPath || !fs.existsSync(dbPath)) return null;
+    let db: { prepare: (sql: string) => { all: () => unknown[] }; close: () => void } | undefined;
+    try {
+      const { DatabaseSync } = loadSqlite();
+      db = new DatabaseSync(dbPath, { readOnly: true }) as unknown as typeof db;
+      const rows = db!.prepare("SELECT idx, metadata FROM steps WHERE step_type = 15 AND metadata IS NOT NULL").all() as Array<{ idx?: unknown; metadata?: unknown }>;
+      const map = new Map<number, AgyStepDbUsage>();
+      for (const row of rows) {
+        const idx = finite(row.idx);
+        if (idx === null || !(row.metadata instanceof Uint8Array)) continue;
+        const parsed = parseAgyStepMetadataUsage(row.metadata);
+        if (parsed) map.set(idx, parsed);
+      }
+      return map;
+    } catch {
+      return null;
+    } finally {
+      try { db?.close(); } catch {}
+    }
+  }
+  function inferAgyProvider(modelName: string): string {
+    const lower = modelName.toLowerCase();
+    if (lower.startsWith("claude")) return "anthropic";
+    if (lower.startsWith("gpt") || lower.startsWith("o1") || lower.startsWith("o3") || lower.startsWith("o4")) return "openai";
+    if (lower.startsWith("gemini")) return "google";
+    if (lower.startsWith("deepseek")) return "deepseek";
+    if (lower.startsWith("grok")) return "xai";
+    return "google";
+  }
+
+  function normalizeAgyModel(rawModel: string): string {
+    let cleaned = rawModel.trim();
+    cleaned = cleaned.replace(/\s*\((?:low|medium|high|xhigh|max|none|default)\)/gi, "");
+    cleaned = cleaned.toLowerCase().replace(/\s+/g, "-");
+    cleaned = cleaned.replace(/-(?:low|medium|high|xhigh|max)$/i, "");
+    if (cleaned === "claude-opus-5") cleaned = "claude-opus-5-5";
+    return cleaned || "unknown";
+  }
+
+  function getAgyProject(transcriptPath: string): string {
+    try {
+      const convId = path.basename(path.resolve(transcriptPath, "../../.."));
+      const cliDir = path.resolve(transcriptPath, "../../../../..");
+      const metaPath = path.join(cliDir, "cache", "conversation_metadata.json");
+      let mapping = agyMetadataCache.get(metaPath);
+      if (!mapping) {
+        mapping = {};
+        if (fs.existsSync(metaPath)) {
+          const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+          const convs = object(raw?.conversations);
+          if (convs) {
+            for (const [id, item] of Object.entries(convs)) {
+              const summary = object((item as Record<string, unknown>)?.summary);
+              const uris = Array.isArray(summary?.WorkspaceURIs) ? summary.WorkspaceURIs : [];
+              const firstUri = typeof uris[0] === "string" ? uris[0] : "";
+              if (firstUri) mapping[id] = firstUri.replace(/^file:\/\//, "");
+            }
+          }
+        }
+        agyMetadataCache.set(metaPath, mapping);
+      }
+      if (mapping[convId]) return projectName(mapping[convId]);
+    } catch {}
+    return "Unknown";
+  }
+
   async function parseFile(filePath: string): Promise<CachedUsageRow[]> {
     const rows = new Map<string, HostUsageAggregate>();
     const events = new Map<string, CachedUsageRow>();
@@ -408,6 +588,9 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
     // boundary is known.
     let dshSeeded = false;
     let dshEndSeedSeq = -1;
+    let currentAgyModel = "unknown";
+    let agyDbUsageLoaded = false;
+    let agyDbUsage: Map<number, AgyStepDbUsage> | null = null;
     type DshSettlement = { seq: number; turn: number; step: number; row: HostUsageAggregate };
     const dshSettlements: DshSettlement[] = [];
     // Samples within one attempt replace each other; a retry closes that slot.
@@ -516,6 +699,41 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
         continue;
       }
 
+      if (input.agentId === "codebuddy" || input.agentId === "cursor") {
+        const buddy = input.agentId === "codebuddy";
+        if (buddy ? !["assistant", "message", "function_call"].includes(String(value.type)) || value.role === "user"
+          : value.kind !== "cursor-response"
+            || !(value.version === 1 || (value.version === 2 && value.source === "cursor-sdk"))) continue;
+        const provider = object(value.providerData);
+        const usage = buddy ? object(object(value.message)?.usage) : value;
+        const usageDay = day(value.timestamp);
+        if (!usage || !usageDay) continue;
+        const inputTokens = count(usage.input_tokens);
+        const rawUsage = object(provider?.rawUsage);
+        const cached = buddy ? Math.min(inputTokens, Math.max(count(usage.cache_read_input_tokens),
+          count(rawUsage?.cache_read_input_tokens), count(rawUsage?.prompt_cache_hit_tokens),
+          count(object(rawUsage?.prompt_tokens_details)?.cached_tokens))) : count(usage.cache_read_tokens);
+        const writes = buddy ? Math.min(inputTokens - cached, Math.max(count(usage.cache_creation_input_tokens),
+          count(rawUsage?.cache_creation_input_tokens), count(rawUsage?.prompt_cache_write_tokens))) : count(usage.cache_write_tokens);
+        const output = count(usage.output_tokens);
+        // CodeBuddy persists SDK input totals including caches; Cursor's
+        // afterAgentResponse hook already subtracts cache reads and writes.
+        const uncached = buddy ? Math.max(0, inputTokens - cached - writes) : inputTokens;
+        if (uncached + cached + writes + output === 0) continue;
+        const identity = buddy ? provider?.messageId ?? object(value.message)?.id ?? value.id : value.eventId;
+        if (typeof identity !== "string" || !identity) continue;
+        if (typeof value.cwd === "string") sessionProject = projectName(value.cwd);
+        mergeEvent(events, {
+          eventKey: crypto.createHash("sha256").update(`${input.agentId}:${identity}`).digest("hex"),
+          cursorVersion: buddy ? undefined : Number(value.version),
+          day: usageDay, modelProviderId: input.agentId,
+          model: text(buddy ? provider?.model ?? object(value.message)?.model : value.model, "unknown"),
+          project: buddy ? sessionProject : projectName(value.project), loggedCostUsd: null,
+          uncachedInputTokens: uncached, cachedInputTokens: cached, cacheWriteTokens: writes, outputTokens: output,
+        });
+        continue;
+      }
+
       if (input.agentId === "grok") {
         if (value.msg !== "shell.turn.inference_done") continue;
         const usage = object(value.ctx);
@@ -557,26 +775,79 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
       }
 
       if (input.agentId === "antigravity") {
-        // Written by bb-plugin-antigravity-acp's provider bridge, one line
-        // per turn it forwards to the local `agy` CLI (agy has no session
-        // log of its own in this shape — the bridge is the source of truth).
-        if (value.kind !== "generation") continue;
-        const fact = object(value.fact);
-        const usageDay = day(fact?.created_at_ms);
-        if (!fact || !usageDay) continue;
-        const inputTokens = count(fact.input_tokens);
-        const cached = Math.min(inputTokens, count(fact.cache_read_tokens));
-        add(rows, {
-          day: usageDay,
-          modelProviderId: text(fact.provider, "google"),
-          model: text(fact.model, "unknown"),
-          project: projectName(fact.cwd ?? fact.workspace ?? value.cwd),
-          loggedCostUsd: finite(fact.total_cost),
-          uncachedInputTokens: inputTokens - cached,
-          cachedInputTokens: cached,
-          cacheWriteTokens: 0,
-          outputTokens: count(fact.output_tokens),
-        });
+        if (typeof value.model === "string" && value.model.trim()) {
+          currentAgyModel = normalizeAgyModel(value.model);
+        } else if (typeof value.content === "string") {
+          const match = /Model Selection` from .*? to ([^\n]+?)\.(?:\s|$)/.exec(value.content);
+          if (match?.[1]) {
+            currentAgyModel = normalizeAgyModel(match[1]);
+          }
+        }
+
+        if (value.kind === "generation") {
+          // Written by bb-plugin-antigravity-acp's provider bridge, one line
+          // per turn it forwards to the local `agy` CLI (agy has no session
+          // log of its own in this shape — the bridge is the source of truth).
+          const fact = object(value.fact);
+          const usageDay = day(fact?.created_at_ms);
+          if (!fact || !usageDay) continue;
+          const rawModel = normalizeAgyModel(text(fact.model, "unknown"));
+          const inputTokens = count(fact.input_tokens);
+          const cached = Math.min(inputTokens, count(fact.cache_read_tokens));
+          add(rows, {
+            day: usageDay,
+            modelProviderId: text(fact.provider, inferAgyProvider(rawModel)),
+            model: rawModel,
+            project: projectName(fact.cwd ?? fact.workspace ?? value.cwd),
+            loggedCostUsd: finite(fact.total_cost),
+            uncachedInputTokens: inputTokens - cached,
+            cachedInputTokens: cached,
+            cacheWriteTokens: 0,
+            outputTokens: count(fact.output_tokens),
+          });
+          continue;
+        }
+
+        // Native Antigravity CLI transcript.jsonl log format
+        if (value.type === "PLANNER_RESPONSE" || (value.source === "MODEL" && value.input_tokens !== undefined)) {
+          const usageDay = day(value.created_at);
+          if (!usageDay) continue;
+          const hasInlineTokens = value.input_tokens !== undefined
+            || value.cache_read_tokens !== undefined
+            || value.output_tokens !== undefined;
+          let dbEntry: AgyStepDbUsage | undefined;
+          if (!hasInlineTokens) {
+            if (!agyDbUsageLoaded) {
+              agyDbUsageLoaded = true;
+              agyDbUsage = readAgyConversationUsage(filePath);
+            }
+            const stepIdx = finite(value.step_index);
+            if (stepIdx !== null && agyDbUsage) {
+              dbEntry = agyDbUsage.get(stepIdx);
+            }
+          }
+          const enumModel = dbEntry?.modelEnum !== undefined ? agyModelEnumMap[dbEntry.modelEnum] : undefined;
+          const rawModel = normalizeAgyModel(text(
+            value.model ?? enumModel ?? (currentAgyModel !== "unknown" ? currentAgyModel : undefined),
+            "unknown",
+          ));
+          const uncached = hasInlineTokens ? count(value.input_tokens) : count(dbEntry?.inputTokens);
+          const cached = hasInlineTokens ? count(value.cache_read_tokens) : count(dbEntry?.cacheReadTokens);
+          const output = hasInlineTokens ? count(value.output_tokens) : count(dbEntry?.outputTokens);
+          if (uncached + cached + output === 0) continue;
+          add(rows, {
+            day: usageDay,
+            modelProviderId: inferAgyProvider(rawModel),
+            model: rawModel,
+            project: getAgyProject(filePath),
+            loggedCostUsd: null,
+            uncachedInputTokens: uncached,
+            cachedInputTokens: cached,
+            cacheWriteTokens: 0,
+            outputTokens: output,
+          });
+          continue;
+        }
         continue;
       }
 
@@ -706,7 +977,7 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
         };
       });
     }
-    return input.agentId === "claude" || input.agentId === "copilot"
+    return input.agentId === "claude" || input.agentId === "codebuddy" || input.agentId === "cursor" || input.agentId === "copilot"
       ? [...events.values(), ...rows.values()]
       : [...rows.values()];
   }
@@ -727,7 +998,12 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
   }
 
   const discovered: string[] = [];
-  for (const root of new Set(input.roots)) await walk(root, discovered);
+  const roots = [...input.roots];
+  if (input.agentId === "codebuddy" && process.env.CODEBUDDY_CONFIG_DIR?.trim()) {
+    const home = process.env.CODEBUDDY_CONFIG_DIR.trim();
+    if (path.isAbsolute(home)) roots.push(path.join(home, "projects"));
+  }
+  for (const root of new Set(roots)) await walk(root, discovered);
   const uniquePaths = [...new Set(discovered)].sort();
   if (input.agentId === "codex") {
     // The primary and existing Extra Codex homes remain one account with
@@ -801,6 +1077,39 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
       }
     }
   }
+  const adoptedPiBridgeFiles = input.agentId === "pi"
+    ? new Set(uniquePaths.filter((filePath) => {
+      const sessionsDir = path.dirname(filePath);
+      const bridgeDataDir = path.dirname(sessionsDir);
+      const providerDir = path.dirname(bridgeDataDir);
+      return path.basename(sessionsDir) === "sessions"
+        && path.basename(bridgeDataDir) === "bridge-data"
+        && path.basename(providerDir) === "provider-pi";
+    }).map((filePath) => path.basename(filePath)))
+    : null;
+  if (adoptedPiBridgeFiles && adoptedPiBridgeFiles.size > 0) {
+    // Evict cached legacy copies up front so a failed read of pi-bridge-sessions
+    // (discoveryFailed) cannot rescue an adopted session and count it twice.
+    const legacyRoots = new Set(input.roots.filter((root) => path.basename(root) === "pi-bridge-sessions"));
+    for (const filePath of uniquePaths) {
+      const sessionsDir = path.dirname(filePath);
+      const bridgeDataDir = path.dirname(sessionsDir);
+      const providerDir = path.dirname(bridgeDataDir);
+      if (path.basename(sessionsDir) === "sessions"
+        && path.basename(bridgeDataDir) === "bridge-data"
+        && path.basename(providerDir) === "provider-pi") {
+        const pluginsDir = path.dirname(providerDir);
+        if (path.basename(pluginsDir) === "plugins") {
+          legacyRoots.add(path.join(path.dirname(pluginsDir), "pi-bridge-sessions"));
+        }
+      }
+    }
+    for (const legacyRoot of legacyRoots) {
+      for (const fileName of adoptedPiBridgeFiles) {
+        delete cache.files[crypto.createHash("sha256").update(path.join(legacyRoot, fileName)).digest("hex")];
+      }
+    }
+  }
   const nextFiles: Record<string, CacheEntry> = {};
   const allRows = new Map<string, HostUsageAggregate>();
   const allEvents = new Map<string, CachedUsageRow>();
@@ -811,6 +1120,21 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
 
   for (const filePath of uniquePaths) {
     const sourceId = crypto.createHash("sha256").update(filePath).digest("hex");
+    // DSH preserves the immutable v3 predecessor when publishing v4.
+    // Select the successor before merging cached rows to avoid replaying history twice.
+    if (input.agentId === "dsh" && path.basename(filePath) === "session.v3.jsonl.zstd"
+      && fs.existsSync(path.join(path.dirname(filePath), "session.v4.jsonl.zstd"))) {
+      delete cache.files[sourceId];
+      continue;
+    }
+    // BB's provider-pi copies resumed legacy sessions from ~/.bb/pi-bridge-sessions
+    // into plugins/provider-pi/bridge-data/sessions without removing the legacy file.
+    // Skip the legacy copy once the adopted session is present so history is counted once.
+    if (adoptedPiBridgeFiles && path.basename(path.dirname(filePath)) === "pi-bridge-sessions"
+      && adoptedPiBridgeFiles.has(path.basename(filePath))) {
+      delete cache.files[sourceId];
+      continue;
+    }
     const prior = cache.files[sourceId];
     // Attribution lives outside the file-derived signature, so rows reused
     // from cache take the current account mapping when a configured label
@@ -835,7 +1159,20 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
       if (seenFiles.has(fileIdentity)) continue;
       seenFiles.add(fileIdentity);
       fileCount += 1;
-      const signature = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+      let signature = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+      if (input.agentId === "antigravity") {
+        const dbPath = agyConversationDbPath(filePath);
+        if (dbPath) {
+          try {
+            const dbStat = await fs.promises.stat(dbPath);
+            signature += `:db=${dbStat.size}:${Math.trunc(dbStat.mtimeMs)}`;
+          } catch {}
+          try {
+            const walStat = await fs.promises.stat(`${dbPath}-wal`);
+            signature += `:wal=${walStat.size}:${Math.trunc(walStat.mtimeMs)}`;
+          } catch {}
+        }
+      }
       if (prior?.signature === signature && Array.isArray(prior.rows) && prior.rows.every(validRow)) {
         const rows = reattribute(prior.rows);
         nextFiles[sourceId] = { signature, rows };
@@ -908,7 +1245,7 @@ async function hostJsonCollector(encodedInput: string, dependencies: CollectorDe
 
 export function hostJsonCollectorScript(input: HostJsonScanInput) {
   const encodedInput = Buffer.from(JSON.stringify(input)).toString("base64");
-  const dependencies = "{buffer:require('node:buffer').Buffer,fs:require('node:fs'),path:require('node:path'),crypto:require('node:crypto'),readline:require('node:readline'),zlib:require('node:zlib')}";
+  const dependencies = "{buffer:require('node:buffer').Buffer,fs:require('node:fs'),path:require('node:path'),crypto:require('node:crypto'),readline:require('node:readline'),zlib:require('node:zlib'),loadSqlite:function(){return require('node:sqlite');}}";
   return `(${hostJsonCollectorSource})(${JSON.stringify(encodedInput)},${dependencies}).catch((error)=>{process.stderr.write('__BB_USAGE_ERROR__:'+String(error?.message??error).replace(/[\\r\\n]+/g,' ').slice(0,300)+'\\n');process.exitCode=1;});`;
 }
 

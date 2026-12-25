@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { appendFile, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -58,7 +59,7 @@ describe("host JSON usage collector", () => {
     ["codex", "rollout-cached.jsonl", 9], ["claude", "session.jsonl", 5],
     ["dsh", "session.v3.jsonl.zstd", 6], ["fx", "usage.jsonl", 5],
     ["grok", "unified.jsonl", 5], ["pi", "session.jsonl", 5],
-    ["prime", "session.jsonl", 5], ["antigravity", "usage.jsonl", 5],
+    ["prime", "session.jsonl", 5], ["antigravity", "usage.jsonl", 10],
     ["thaura", "usage.jsonl", 5],
   ] as const)("preserves the existing %s cache when Copilot collection is added", async (agentId, fileName, version) => {
     const directory = await temporaryDirectory();
@@ -1277,4 +1278,124 @@ it.each(["pi", "prime"] as const)("keeps mixed %s cost buckets across scans", as
     expect(rows.reduce((sum, row) => sum + row.processedTokens, 0)).toBe(2000000);
     expect(result.reusedFileCount).toBe(i);
   }
+});
+
+it("prefers migrated DSH v4 sessions over cached v3 predecessors while retaining v3-only sessions", async () => {
+  const root = await temporaryDirectory();
+  const cachePath = join(root, "cache.json");
+  const migrated = join(root, "migrated");
+  const legacy = join(root, "legacy");
+  await mkdir(migrated);
+  await mkdir(legacy);
+  const timestamp = Date.parse("2026-08-09T12:00:00Z");
+  const header = (version = 3) => ({
+    type: "session", version, id: "session", createdAt: timestamp,
+    cwd: "/work/project", isSeeded: false, delegationDepth: 0,
+  });
+  const context = { type: "request/context", seq: 1, time: timestamp, data: { provider: "deepseek", model: "deepseek-v4-pro" } };
+  const frame = (records: unknown[]) => zstdCompressSync(Buffer.from(`${records.map((record) => JSON.stringify(record)).join("\n")}\n`));
+  const msg = (seq: number, inputTokens: number, outputTokens: number, cacheReadTokens = 0, turn = 1) => ({
+    type: "assistant/message", seq, time: timestamp + seq,
+    data: {
+      turn, step: 1, usage: { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens: 0 },
+      message: { id: `message-${seq}`, role: "assistant", content: [], source: { kind: "model", provider: "deepseek", model: "deepseek-v4-pro" } },
+    },
+  });
+  await writeFile(join(migrated, "session.v3.jsonl.zstd"), frame([header(3), context, msg(2, 100, 20)]));
+  await writeFile(join(legacy, "session.v3.jsonl.zstd"), frame([header(3), context, msg(2, 30, 3)]));
+  const before = await scan("dsh", root, cachePath);
+  expect(before.rows).toEqual([expect.objectContaining({ uncachedInputTokens: 130, outputTokens: 23 })]);
+
+  await writeFile(join(migrated, "session.v4.jsonl.zstd"), frame([
+    header(4), context, msg(2, 140, 25, 60), msg(3, 50, 7, 10, 2),
+  ]));
+  const invalidRoot = join(root, "not-a-directory");
+  await writeFile(invalidRoot, "");
+  const after = await scan("dsh", [root, invalidRoot], cachePath);
+  expect(after).toMatchObject({ fileCount: 2, failureCount: 1 });
+  expect(after.rows).toEqual([expect.objectContaining({
+    uncachedInputTokens: 220, cachedInputTokens: 70, outputTokens: 35,
+  })]);
+  expect(await scan("dsh", root, cachePath)).toMatchObject({
+    changedFileCount: 0, reusedFileCount: 2, rows: after.rows,
+  });
+});
+
+it("streams Antigravity's native brain transcript logs and SQLite steps.metadata fallback", async () => {
+  const directory = await temporaryDirectory();
+  const convId = "conv-sqlite-fallback";
+  const brainDir = join(directory, "brain", convId, ".system_generated", "logs");
+  const convDir = join(directory, "conversations");
+  const cacheDir = join(directory, "cache");
+  const collectorCache = join(directory, "collector-cache", "antigravity.json");
+  await mkdir(brainDir, { recursive: true });
+  await mkdir(convDir, { recursive: true });
+  await mkdir(cacheDir, { recursive: true });
+  await writeFile(join(cacheDir, "conversation_metadata.json"), JSON.stringify({
+    conversations: { [convId]: { summary: { WorkspaceURIs: ["file:///data/code/developer"] } } },
+  }));
+  const encodeVarint = (n: number): number[] => {
+    const out: number[] = [];
+    let v = n;
+    while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+    out.push(v);
+    return out;
+  };
+  const encodeUsageMetadata = (modelEnum: number, input: number, output: number, cacheRead: number): Buffer => {
+    const inner = Buffer.from([
+      (1 << 3) | 0, ...encodeVarint(modelEnum),
+      (2 << 3) | 0, ...encodeVarint(input),
+      (3 << 3) | 0, ...encodeVarint(output),
+      ...(cacheRead > 0 ? [(5 << 3) | 0, ...encodeVarint(cacheRead)] : []),
+    ]);
+    return Buffer.from([(9 << 3) | 2, ...encodeVarint(inner.length), ...inner]);
+  };
+  const db = new Database(join(convDir, `${convId}.db`));
+  db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB)");
+  db.prepare("INSERT INTO steps (idx, step_type, metadata) VALUES (?, ?, ?)").run(1, 15, encodeUsageMetadata(1533, 20830, 196, 120000));
+  db.close();
+  await writeFile(join(brainDir, "transcript.jsonl"), [
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", created_at: "2026-08-09T01:00:00Z", content: "The user changed setting `Model Selection` from None to Gemini 3.8 Flash (High)." },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2026-08-09T01:00:05Z", content: "ok" },
+    { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", created_at: "2026-08-09T01:00:10Z", model: "claude-opus-5-5-medium", input_tokens: 1000, output_tokens: 50, cache_read_tokens: 500 },
+  ].map((value) => JSON.stringify(value)).join("\n"));
+
+  const result = await scan("antigravity", join(directory, "brain"), collectorCache);
+  expect(result).toMatchObject({ fileCount: 1, changedFileCount: 1, reusedFileCount: 0, failureCount: 0 });
+  expect(result.rows).toEqual([
+    expect.objectContaining({ modelProviderId: "anthropic", model: "claude-opus-5-5", project: "developer", uncachedInputTokens: 1000, cachedInputTokens: 500, outputTokens: 50 }),
+    expect.objectContaining({ modelProviderId: "google", model: "gemini-4-neon", project: "developer", uncachedInputTokens: 20830, cachedInputTokens: 120000, outputTokens: 196 }),
+  ]);
+  const cached = await scan("antigravity", join(directory, "brain"), collectorCache);
+  expect(cached).toMatchObject({ fileCount: 1, changedFileCount: 0, reusedFileCount: 1, failureCount: 0 });
+});
+
+it("collects provider-pi bridge sessions without double-counting adopted legacy copies", async () => {
+  const directory = await temporaryDirectory();
+  const legacyDir = join(directory, ".bb", "pi-bridge-sessions");
+  const bridgeDir = join(directory, ".bb", "plugins", "provider-pi", "bridge-data", "sessions");
+  const cachePath = join(directory, "cache.json");
+  await mkdir(legacyDir, { recursive: true });
+  await mkdir(bridgeDir, { recursive: true });
+  const msg = (id: string, timestamp: string, input: number, output: number, cost: number) => JSON.stringify({
+    type: "message", id, timestamp, message: {
+      role: "assistant", provider: "anthropic", model: "claude-opus-5-5",
+      usage: { input, output, cacheRead: 0, cacheWrite: 0, cost: { total: cost } },
+    },
+  });
+  const header = JSON.stringify({ type: "session", version: 3, id: "sess-1", timestamp: "2026-12-06T00:00:00Z", cwd: "/work/app" });
+  await writeFile(join(legacyDir, "pi_legacy-only.jsonl"), [header, msg("m1", "2026-12-06T10:00:00Z", 100, 20, 0.1)].join("\n"));
+  const adoptedLegacyPath = join(legacyDir, "pi_adopted.jsonl");
+  const adoptedInitial = [header, msg("m2", "2026-12-07T01:00:00Z", 200, 30, 0.2)].join("\n");
+  await writeFile(adoptedLegacyPath, adoptedInitial);
+  const beforeAdoption = await scan("pi", [bridgeDir, legacyDir], cachePath);
+  expect(beforeAdoption.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(300);
+
+  await writeFile(join(bridgeDir, "pi_adopted.jsonl"), [adoptedInitial, msg("m3", "2026-12-07T02:00:00Z", 400, 50, 0.4)].join("\n"));
+  await writeFile(join(bridgeDir, "pi_new.jsonl"), [header, msg("m4", "2026-12-10T10:00:00Z", 500, 60, 0.5)].join("\n"));
+  const afterAdoption = await scan("pi", [bridgeDir, legacyDir], cachePath);
+  expect(afterAdoption).toMatchObject({ fileCount: 3, failureCount: 0 });
+  expect(afterAdoption.rows.reduce((sum, row) => sum + row.uncachedInputTokens, 0)).toBe(1200);
+  const cache = JSON.parse(await readFile(cachePath, "utf8"));
+  expect(cache.files[createHash("sha256").update(adoptedLegacyPath).digest("hex")]).toBeUndefined();
 });

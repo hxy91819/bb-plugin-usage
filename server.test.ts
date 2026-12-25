@@ -111,8 +111,10 @@ describe("JSON agent roots", () => {
     ]);
   });
 
-  it("points Antigravity at the provider bridge's own usage log", () => {
+  it("points Antigravity at its brain transcripts and the provider bridge's usage log", () => {
     expect(jsonAgentRoots("/home/user", "antigravity", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
+      "/home/user/.gemini/antigravity-cli/brain",
+      "/home/user/.gemini/antigravity/brain",
       "/home/user/.antigravity-acp/usage.jsonl",
     ]);
   });
@@ -147,6 +149,7 @@ describe("JSON agent roots", () => {
   it("includes the bb pi provider bridge session directory by default", () => {
     expect(jsonAgentRoots("/home/user", "pi", { piSessionRoots: "", primeSessionRoots: "" })).toEqual([
       "/home/user/.pi/agent/sessions",
+      "/home/user/.bb/plugins/provider-pi/bridge-data/sessions",
       "/home/user/.bb/pi-bridge-sessions",
     ]);
   });
@@ -157,6 +160,7 @@ describe("JSON agent roots", () => {
       primeSessionRoots: "/data/prime/sessions",
     })).toEqual([
       "/home/user/.pi/agent/sessions",
+      "/home/user/.bb/plugins/provider-pi/bridge-data/sessions",
       "/home/user/.bb/pi-bridge-sessions",
       "/data/pi",
     ]);
@@ -180,7 +184,7 @@ describe("Freebuff retirement upgrade", () => {
         .map(({ reported_provider_id: _, ...event }) => event),
       // Later migrations may add empty columns; compare the recorded values.
       sources: (db.prepare("SELECT * FROM usage_sources ORDER BY source_id").all() as Array<Record<string, unknown>>)
-        .map(({ scan_revision: _, ...source }) => source),
+        .map(({ scan_revision: _, attribution: __, ...source }) => source),
       mappings: db.prepare("SELECT * FROM usage_event_sources ORDER BY event_key, source_id").all(),
     });
     const activeStates = () => db.prepare("SELECT * FROM usage_sync_state WHERE provider_id <> 'freebuff' ORDER BY machine_id, provider_id").all();
@@ -306,8 +310,8 @@ describe("tracked agents", () => {
         .toEqual(["codex", "claude", "opencode", "pi", "antigravity", "grok", "cursor"]);
       handlers().sync();
       await vi.waitFor(async () => expect((await handlers().dashboard()).sync.running).toBe(false));
-      // OpenCode and Cursor are read through their own commands and provider limits.
-      expect(scanned(worker)).toEqual(["antigravity", "claude", "codex", "grok", "pi"]);
+      // OpenCode is read through its own command; Cursor scans its optional ledger too.
+      expect(scanned(worker)).toEqual(["antigravity", "claude", "codex", "cursor", "grok", "pi"]);
       // Every scan came back empty: no logs on this machine, which differs from logs without usage.
       const agents = (await handlers().agents()).agents;
       expect(agents.find(agent => agent.id === "antigravity")).toMatchObject({ status: "not-found", missingOn: [{ id: "host-1", name: "Machine" }] });
@@ -393,7 +397,7 @@ describe("tracked agents", () => {
       worker.commands.length = 0;
       handlers().sync();
       await vi.waitFor(async () => expect((await handlers().dashboard()).sync.running).toBe(false));
-      expect(scanned(worker)).toEqual(["antigravity", "claude", "grok", "pi"]);
+      expect(scanned(worker)).toEqual(["antigravity", "claude", "cursor", "grok", "pi"]);
       await expect(Promise.resolve().then(() => handlers().setAgentTracked({ id: "goose", enabled: true }))).rejects.toThrow(/Unknown agent/);
     } finally { db.close(); }
   });

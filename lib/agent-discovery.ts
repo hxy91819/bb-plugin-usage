@@ -10,6 +10,8 @@ export async function discoverAgents(ids: DiscoveryId[], home = homedir(), env =
     env.XDG_DATA_HOME, env.APPDATA, join(home, ".local/share"), join(home, "Library/Application Support"),
   ].flatMap(root => root ? [join(root, path)] : []);
   const paths: Record<DiscoveryId, string[]> = {
+    amp: [join(home, ".local/share/amp/device-id.json")],
+    codebuddy: [join(home, ".codebuddy/projects")],
     copilot: [join(home, ".copilot/session-state")],
     dsh: [join(home, ".dsh/sessions")],
     devin: database("devin/cli/sessions.db"),

@@ -6,6 +6,7 @@ import ts from "typescript";
 // does not exist on the enrolled machine (e.g. esbuild's keepNames helper).
 const functions = [
   ["lib/host-json-collector.ts", "hostJsonCollector"],
+  ["lib/amp-usage-collector.ts", "ampUsageCollector"],
   ["lib/devin-sqlite-collector.ts", "devinSqliteCollector"],
   ["lib/kilocode-sqlite-collector.ts", "kilocodeSqliteCollector"],
   ["lib/grok-limits.ts", "normalizeGrokBilling"],

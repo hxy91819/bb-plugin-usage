@@ -43,6 +43,10 @@ const providerAliases: Record<string, string> = {
 // Published first-party rates bridge catalog lag and providers absent from
 // models.dev. A live catalog price still takes precedence.
 const builtinPrices: Record<string, { name?: string; models: Record<string, Price> }> = {
+  // Amp reports exact tokens, but its credits and linked-provider subscriptions
+  // are not API-equivalent USD. Keep its models unpriced and attributed to Amp
+  // instead of inferring first-party rates from model names.
+  amp: { name: "Amp", models: {} },
   deepseek: {
     name: "DeepSeek",
     // Off-peak estimate only. Daily totals cannot distinguish peak hours.
@@ -52,6 +56,25 @@ const builtinPrices: Record<string, { name?: string; models: Record<string, Pric
   thaura: {
     name: "Thaura",
     models: { thaura: { input: 0.5, cached: 0.5, cacheWrite: 0.5, output: 2 } },
+  },
+  google: {
+    name: "Google",
+    models: {
+      "gemini-3": { input: 0.5, cached: 0.05, cacheWrite: 0.5, output: 3 },
+      "gemini-3-flash": { input: 0.5, cached: 0.05, cacheWrite: 0.5, output: 3 },
+      "gemini-3.8-flash": { input: 0.5, cached: 0.05, cacheWrite: 0.5, output: 3 },
+      "gemini-3.8-flash-lite": { input: 0.25, cached: 0.025, cacheWrite: 0.25, output: 1.5 },
+      "gemini-4-carbon": { input: 2, cached: 0.2, cacheWrite: 2, output: 12 },
+      "gemini-4-hydrogen": { input: 1, cached: 0.1, cacheWrite: 1, output: 6 },
+      "gemini-4-neon": { input: 3, cached: 0.3, cacheWrite: 3, output: 18 },
+    },
+  },
+  anthropic: {
+    name: "Anthropic",
+    models: {
+      "claude-opus-5-5": { input: 5, cached: 0.5, cacheWrite: 6.25, output: 25 },
+      "claude-opus-4": { input: 5, cached: 0.5, cacheWrite: 6.25, output: 25 },
+    },
   },
 };
 
@@ -219,6 +242,9 @@ export function resolvePricing(rawProviderId: string, model: string): PricingRes
 
 function lookupPricing(rawProviderId: string, model: string): PricingResult {
   const modelProviderId = normalizeProviderId(rawProviderId);
+  if (modelProviderId === "openai") {
+    model = model.trim().replace(/^(?:openai\/)?codex\/(gpt-[^/]+)$/i, (_match, id: string) => id.toLowerCase());
+  }
   const providers = activeProviders();
   const provider = Object.hasOwn(providers, modelProviderId) ? providers[modelProviderId] : undefined;
   if (provider) {
@@ -228,9 +254,18 @@ function lookupPricing(rawProviderId: string, model: string): PricingResult {
 
   const pinned = Object.hasOwn(builtinPrices, modelProviderId) ? builtinPrices[modelProviderId] : undefined;
   const modelId = model.trim().toLowerCase();
-  const builtin = pinned && Object.hasOwn(pinned.models, modelId) ? pinned.models[modelId] : undefined;
-  if (builtin) {
-    return { modelProviderId, modelProviderName: providerName(modelProviderId, provider) || pinned!.name!, price: { ...builtin }, status: "models-dev-exact" };
+  if (pinned) {
+    for (const candidateId of proxyModelIds(modelProviderId, model)) {
+      const builtin = Object.hasOwn(pinned.models, candidateId) ? pinned.models[candidateId] : undefined;
+      if (builtin) {
+        return {
+          modelProviderId,
+          modelProviderName: providerName(modelProviderId, provider) || pinned.name!,
+          price: { ...builtin },
+          status: candidateId === modelId ? "models-dev-exact" : "models-dev-alias",
+        };
+      }
+    }
   }
 
   // A missing route in a catalog snapshot must not turn it into an unrestricted
