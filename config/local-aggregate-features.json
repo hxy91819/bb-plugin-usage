@@ -176,6 +176,20 @@
         "aggregateCommit": "c8bfe11"
       },
       "upstreamIssues": []
+    },
+    {
+      "branch": "fix/parse5-8.1.1",
+      "lastPackaged": {
+        "sourceCommit": "97506fbb233762f61e7dae5cd5785dce7bb366fe",
+        "aggregateCommit": "bb40469"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 115,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/115"
+        }
+      ]
     }
   ]
 }
