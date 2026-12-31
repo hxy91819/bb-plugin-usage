@@ -190,6 +190,20 @@
           "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/115"
         }
       ]
+    },
+    {
+      "branch": "fix/ws-8.23.4",
+      "lastPackaged": {
+        "sourceCommit": "44f95831198eff272a4098d5a7ce24f730e1b9c6",
+        "aggregateCommit": "1909b36"
+      },
+      "upstreamIssues": [
+        {
+          "repository": "MayankBansal12/bb-plugin-usage",
+          "number": 116,
+          "feedbackUrl": "https://github.com/MayankBansal12/bb-plugin-usage/pull/116"
+        }
+      ]
     }
   ]
 }
